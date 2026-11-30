@@ -4,10 +4,12 @@ Ten pins at the far end. Ten frames. Knock them down.
 
 ## Throw
 
-There is no keyboard. Use a finger or the mouse.
+Use a finger or the mouse.
 
 1. **Slide** left and right to line the ball up.
 2. **Flick up** the lane, then let go.
+
+No flick? **◀** and **▶** (bottom left) line the ball up, and **Throw** bowls it straight at a steady middle speed. They work from a keyboard too (Tab to them, then Enter). They show only when it is your turn to throw.
 
 The flick has to travel **up** (more vertical than sideways), at least a short stroke, and finish within a second. A slow drag or a sideways swipe will not throw — that is how it is meant to work, not a stuck ball. While you pull, a bar shows how hard the flick is. Harder flicks send a faster ball. A little sideways motion as you release adds a bit of drift.
 

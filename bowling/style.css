@@ -136,6 +136,28 @@ html, body {
 #soundBtn { width: 36px; padding: 0; }
 #soundBtn.off { color: #77665a; }
 #againBtn { top: 42px; font-size: 12px; }
+/* Buttons to aim and throw without a flick (a keyboard, a switch, a tap): bottom left, off the lane, so a flick
+ * that starts on the ball is never caught by them. Shown only when this person may throw. */
+#aimRow {
+  pointer-events: auto;
+  position: absolute;
+  left: 10px;
+  bottom: calc(6% + 30px);
+  display: flex;
+  gap: 4px;
+}
+#aimRow[hidden] { display: none; }
+#aimRow button {
+  background: rgba(0, 0, 0, .4);
+  border: 1px solid rgba(240, 210, 160, .28);
+  color: #f0d8c0;
+  height: 32px;
+  min-width: 32px;
+  border-radius: 4px;
+  font: inherit;
+  cursor: pointer;
+  padding: 0 8px;
+}
 #power {
   position: absolute;
   left: 50%;

@@ -283,6 +283,7 @@
     var over = !menuOn && !game.rolling && Score.gameOver(game.frames);
     if (mode === 'hot') over = Score.gameOver(hot[0].frames) && Score.gameOver(hot[1].frames);
     $('againBtn').hidden = !over;
+    $('aimRow').hidden = !(myTurnNow() && game.canAim() && !pulling);
     paintSheet();
     setHint();
   }
@@ -304,6 +305,27 @@
     setPower(0);
     return power;
   }
+
+  // Aim and throw without a flick: the same throw the flick makes, at a steady middle power, straight from where the
+  // ball is lined up. For a keyboard, a switch or a tap; the flick stays the way to throw harder or with drift.
+  var BUTTON_FLICK = 120;   // px: the flick this throw stands for (impulse 35 of 20..40)
+  function aimBy(d) {
+    resumeAudio();
+    if (!myTurnNow() || !game.canAim()) return;
+    game.setX(game.ball.x + d);
+    if (mode === 'mp') Mp.publish(game);
+  }
+  function throwFromButton() {
+    resumeAudio();
+    if (!myTurnNow() || !game.canAim() || pulling) return;
+    if (game.throwImpulse(L.impulseOf(BUTTON_FLICK), 0)) {
+      tone(90, 0.1, 'sine', 0.1);
+      if (mode === 'mp') Mp.publish(game);
+    }
+  }
+  $('aimL').addEventListener('click', function () { aimBy(-0.25); });
+  $('aimR').addEventListener('click', function () { aimBy(0.25); });
+  $('throwBtn').addEventListener('click', throwFromButton);
 
   function bindPointer() {
     canvas.addEventListener('pointerdown', function (ev) {
