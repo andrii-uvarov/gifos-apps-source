@@ -27,16 +27,15 @@ The survey record is the one the meeting can lead. Ballots are each person's own
 
 | capability | why |
 |---|---|
-| `db` | The shared survey, the ballots, and who is here. |
+| `db` | The shared survey and the ballots. Who is here comes from `gifos.people()`. |
 | `multiplayer` | The room. |
 
-No network, no wasm, no pointer. `minBuild` is 947.
+No network, no wasm, no pointer. `minBuild` is 5861 (`gifos.people()`).
 
 Collections:
 
 - `survey` read-write — the current survey. Leadable.
 - `votes` read-write — one ballot per person. Not leadable.
-- `presence` read-write — a short heartbeat. Not leadable.
 
 ## Building
 

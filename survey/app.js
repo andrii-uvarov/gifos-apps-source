@@ -2,21 +2,25 @@
 // write means the meeting host is leading; this file does not decide that.
 (function () {
   'use strict';
+  var NEEDS_NEWER = 'Survey needs a newer GifOS to share with friends. Reload the page to update. Solo works on this device.';
+  // Who is here is the room's (gifos.people(), GifOS 0.9.27+): this app keeps no presence rows and no heartbeat.
+  // people() does not push changes, so it is read on a calm local timer (a local call, no network).
+  var PEOPLE_MS = 2000;
+  var PEOPLE = !!(window.gifos && gifos.people);
   var S = window.SurveyLogic;
   var $ = function (id) { return document.getElementById(id); };
   var HOST_LINE = 'The host is leading this app, so only they can change the survey.';
 
-  var surveyDb = null, voteDb = null, presDb = null;
+  var surveyDb = null, voteDb = null;
   try {
-    if (window.gifos && gifos.db) {
+    // An older GifOS (no gifos.people) shares nothing: the survey stays on this device.
+    if (PEOPLE && gifos.db) {
       surveyDb = gifos.db('survey');
       voteDb = gifos.db('votes');
-      presDb = gifos.db('presence');
     }
   } catch (e) {}
 
   var me = { id: 'local', name: '' };
-  var since = Date.now();
   var survey = null;
   var votes = [];
   var mode = 'build';
@@ -54,10 +58,6 @@
     return n === 1 ? '1 vote' : n + ' votes';
   }
 
-  function beat() {
-    if (!presDb || !myId()) return;
-    presDb.put({ id: 'p:' + me.id, name: me.name || '', since: since, ts: Date.now() }).catch(function () {});
-  }
 
   // Tell the room the runner is at the form (on) or is not (off).
   function sayBuilding(on) {
@@ -588,11 +588,33 @@
     render();
   }
 
+  // The room: who is here (gifos.people()) and whether this copy is the app's owner (gifos.info().owner). When the
+  // owner leaves, GifOS hands the app to the next person: that copy becomes the runner.
+  var roomPeople = [];
+  function readRoom() {
+    if (!PEOPLE) return Promise.resolve();
+    return Promise.all([gifos.people(), gifos.info ? gifos.info() : Promise.resolve({})]).then(function (r) {
+      roomPeople = (r[0] || []).filter(function (p) { return p && p.id && p.here !== 'gone'; });
+      var was = runner;
+      runner = !(r[1] && r[1].owner === false);
+      if (runner !== was) {
+        if (runner && !survey) mode = 'build';
+        painted = '';
+        render();
+      }
+    }, function () {});
+  }
+  // For the checks (gifos.room kit --people) and testers: the shared survey, the people this copy hears, its role.
+  window['__survey'] = {
+    state: function () { return survey ? { epoch: survey.epoch | 0, open: survey.open ? 1 : 0 } : null; },
+    people: function () { return roomPeople.map(function (p) { return p.id; }); },
+    amHost: function () { return !!runner; }
+  };
+
   function boot() {
     render();
     var hello = function (m) {
       me = { id: (m && m.id) || 'local', name: (m && m.name) || '' };
-      beat();
       setupSent = '';
       if (runner && mode === 'build') sayBuilding(true);
       if (survey) { painted = ''; render(); }
@@ -604,14 +626,14 @@
         render();
       }, function () { runner = true; render(); });
     }
+    if (!PEOPLE) $('note').textContent = NEEDS_NEWER;
+    if (PEOPLE) { readRoom(); setInterval(readRoom, PEOPLE_MS); }
     if (window.gifos && gifos.me) gifos.me().then(hello, function () { hello(null); });
     if (window.gifos && gifos.onIdentity) gifos.onIdentity(function (m) { if (m && m.id) hello(m); });
     if (surveyDb) surveyDb.subscribe(onSurveyRows);
     if (voteDb) voteDb.subscribe(onVoteRows);
-    setInterval(beat, 3000);
     window.addEventListener('pagehide', function () {
       if (runner && surveyDb && mode === 'build') surveyDb.put({ id: 'setup', on: false, name: me.name || '', at: Date.now() }).catch(function () {});
-      if (presDb && myId()) presDb.delete('p:' + me.id).catch(function () {});
     });
   }
   if (S) boot();

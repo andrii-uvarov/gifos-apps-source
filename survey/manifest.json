@@ -3,8 +3,8 @@
   "appId": "survey",
   "name": "Survey",
   "shortName": "Survey",
-  "version": "1.5",
-  "minBuild": 947,
+  "version": "1.6",
+  "minBuild": 5861,
   "description": "A live survey for the meeting. Ask a question, watch the votes, close it when you are done.",
   "entry": "index.html",
   "accent": [64, 156, 214],
@@ -14,8 +14,7 @@
   },
   "data": {
     "survey": { "visibility": "read-write" },
-    "votes": { "visibility": "read-write" },
-    "presence": { "visibility": "read-write" }
+    "votes": { "visibility": "read-write" }
   },
   "lead": [{ "collection": "survey", "id": "current" }]
 }
