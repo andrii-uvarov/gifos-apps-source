@@ -4231,6 +4231,7 @@
   var totalUpdateCount = 0;
   var gameOverlayHidden;
   var lostFarmPosition;
+  var gameIsOver = false;
   var gameStarted = false;
   var loop = GameLoop({
     update() {
@@ -4307,6 +4308,7 @@
         if (!f.isAlive) {
           gameStarted = false;
           loop.stop();
+          gameIsOver = true;
           lostFarmPosition = svgPxToDisplayPx(
             f.x - gridWidth / 2 - boardOffsetX + f.width / 2,
             f.y - gridHeight / 2 - boardOffsetY + f.height / 2
@@ -4345,6 +4347,7 @@
   });
   var startNewGame = () => {
     if (!gameStarted && loop.isStopped) {
+      gameIsOver = false;
       gameStarted = true;
       svgElement.style.transition = `transform 2s`;
       svgElement.style.transform = `rotate(0) scale(2) translate(0, ${svgPxToDisplayPx(0, gridHeight).y / -2}px)`;
@@ -4400,6 +4403,8 @@
     }
   };
   var gameoverToMenu = () => {
+    if (!gameIsOver) return;
+    gameIsOver = false;
     gameStarted = false;
     svgElement.style.transition = `transform 2s`;
     svgElement.style.transform = `rotate(0) scale(2) translate(0, ${svgPxToDisplayPx(0, gridHeight).y / -2}px)`;
@@ -4460,6 +4465,7 @@
     }, 500);
   };
   var toggleGameoverlay = () => {
+    if (!gameIsOver) return;
     if (gameOverlayHidden) {
       gameOverlayHidden = false;
       svgElement.style.transform = `rotate(-17deg) scale(2) translate(${-lostFarmPosition.x}px, ${-lostFarmPosition.y}px)`;

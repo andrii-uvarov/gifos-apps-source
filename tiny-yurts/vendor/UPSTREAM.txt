@@ -16,7 +16,9 @@ are the same as upstream.
 
 Phone patch in this IIFE (keep when re-bundling): isDraw() treats a
 primary touch as a left-drag, setPointerCapture on pointerdown, clientX
-instead of event.x. Portrait fit lives in boot.js. TinyYurts is exported
+instead of event.x. the game-over buttons (Overlay On/Off,
+Menu) do nothing unless a game is over (gameIsOver); they exist, invisible,
+from boot. Portrait fit lives in boot.js. TinyYurts is exported
 for the unit suite.
 
 kontra.js is MIT (Steven Lambert) — COPYING-kontra.txt.
