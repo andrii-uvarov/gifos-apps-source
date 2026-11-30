@@ -283,6 +283,12 @@
             var btn = document.getElementById('submit-btn');
             if (btn) btn.removeAttribute('disabled');
           }
+          // In GifOS the name is the room's: the rank uses it as is, nobody types one.
+          if (id && id.name) {
+            [nameEl, document.getElementById('end-name')].forEach(function (el) {
+              if (el) { el.value = id.name; el.type = 'hidden'; }
+            });
+          }
         }).catch(function () {});
       }
       game.start();
