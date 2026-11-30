@@ -1674,3 +1674,6 @@ ul.plain li { margin-bottom: 5px; line-height: 1.5; }
     transition: opacity 160ms ease;
   }
 }
+
+/* an older GifOS: the words that say sharing needs an update */
+.wv-needs { position: fixed; left: 12px; right: 12px; bottom: 12px; z-index: 50; margin: 0; padding: 10px 14px; border-radius: 10px; background: rgba(12,18,28,.92); color: #e8eef6; font: 14px/1.35 system-ui, sans-serif; text-align: center; pointer-events: none; }
