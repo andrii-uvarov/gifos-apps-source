@@ -3,8 +3,8 @@
   "appId": "word-master",
   "name": "Word Master",
   "shortName": "Words",
-  "version": "1.0.0",
-  "minBuild": 947,
+  "version": "1.0.1",
+  "minBuild": 5861,
   "entry": "index.html",
   "accent": [99, 170, 85],
   "capabilities": {
