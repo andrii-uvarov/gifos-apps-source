@@ -12,6 +12,16 @@
   var EX = window.ExcalidrawLib, WB = window.WB || {};
   var rootEl = document.getElementById('root');
   var gifos = window.gifos || null;
+  // Who is here is gifos.people(); the host is the app's owner (gifos.info().owner). An older GifOS
+  // has no people(): the board is this device's own and the page says why in words.
+  var PEOPLE = !!(gifos && gifos.people);
+  var owner = false;
+  function roster() {
+    return Promise.all([gifos.people(), gifos.info ? gifos.info() : Promise.resolve({})]).then(function (r) {
+      owner = !!(r[1] && r[1].owner);
+      return r[0] || [];
+    });
+  }
 
   // ---- words -------------------------------------------------------------------
   var EN = WB.EN || {};
@@ -45,7 +55,7 @@
       me: function () { return Promise.resolve({ id: 'local', name: '' }); }
     };
   }
-  var api = gifos && gifos.db ? gifos : memoryApi();
+  var api = gifos && gifos.db && PEOPLE ? gifos : memoryApi();
 
   var NOTE_COLORS = [['yellow', '#ffec99'], ['pink', '#fcc2d7'], ['blue', '#a5d8ff'], ['green', '#b2f2bb'], ['orange', '#ffd8a8'], ['purple', '#d0bfff']];
   var DOT = '#e03131', INK = '#1e1e1e';
@@ -590,12 +600,18 @@
     Promise.resolve(api.me ? api.me() : null).catch(function () { return null; }).then(function (id) {
       me.id = String((id && id.id) || 'local'); me.name = String((id && id.name) || '');
       board = new WB.Collab.Board(me.id + '~' + rid().slice(0, 8));
-      sync = WB.Collab.sync({ api: api, board: board, me: me, onApply: queueApply, onPeople: onPeople,
+      sync = WB.Collab.sync({ api: api, board: board, me: me, onApply: queueApply, onPeople: onPeople, roster: PEOPLE ? roster : null,
                               onStatus: function (s) { lastStatus = s; paintStatus(); } });
       meta = api.db('meta');
       mount();
       sync.start();
       meta.subscribe(onMeta);
+      if (gifos && !PEOPLE) {
+        var needs = document.createElement('div');
+        needs.id = 'wb-needs';
+        needs.textContent = T('needsNewer');
+        document.body.appendChild(needs);
+      }
       if (gifos && gifos.onIdentity) gifos.onIdentity(function (who) { if (who && who.name) sync.setName(String(who.name)); });
       if (gifos && gifos.onLocaleChange) gifos.onLocaleChange(function () { loadWords().then(function () { mount(); }); });
       window.addEventListener('pagehide', function () { try { sync.stop(); } catch (e) {} });
@@ -606,6 +622,12 @@
         live: function () { return ex ? ex.getSceneElements().length : -1; },
         addNote: addNote, vote: vote, unvote: unvote, addTemplate: addTemplate, setTimer: setTimer, timer: function () { return timer; },
         build: { pptx: buildPptx, png: buildPng, pdf: buildPdf }, doExport: doExport, lastExport: function () { return lastExport; }
+      };
+      // The room checks: the shared board (every element's winning copy), who is here, who hosts.
+      window.__whiteboard = {
+        state: function () { return board.hash(); },
+        people: function () { return people.map(function (p) { return p.pid; }); },
+        amHost: function () { return PEOPLE && owner && people.length > 1; }
       };
     });
   }

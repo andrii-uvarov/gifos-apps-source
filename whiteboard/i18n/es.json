@@ -44,6 +44,7 @@
   "export.empty": "La pizarra está vacía.",
   "people": "{n, plural, one {# persona en esta pizarra} other {# personas en esta pizarra}}",
   "guest": "Invitado",
+  "needsNewer": "La pizarra necesita un GifOS más nuevo para compartir el tablero. Recarga la página para actualizar. Esta pizarra se queda en este dispositivo.",
   "status.saved": "Todos los cambios están compartidos",
   "status.saving": "Compartiendo tus cambios…",
   "status.waiting": "Esperando a quien compartió esta pizarra. Tus cambios se guardan y se enviarán.",

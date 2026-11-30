@@ -44,6 +44,7 @@
   "export.empty": "白板是空的。",
   "people": "{n, plural, other {此白板上有 # 人}}",
   "guest": "访客",
+  "needsNewer": "白板需要更新的 GifOS 才能共享。请重新加载页面以更新。此白板仅保留在本设备上。",
   "status.saved": "所有更改已共享",
   "status.saving": "正在共享你的更改…",
   "status.waiting": "正在等待分享此白板的人。你的更改已保留，稍后会发送。",

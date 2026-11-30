@@ -56,11 +56,16 @@ function makePage(api, personId, tag, ctx, opts) {
   opts = opts || {};
   const scene = new Map(), hold = {}, actor = personId + '~' + tag, clk = ctx.room.clock;
   const board = new Collab.Board(actor);
-  const page = { scene: scene, hold: hold, board: board, actor: actor, personId: personId, counts: {}, status: { pending: 0, refused: false }, people: [], statuses: 0 };
+  const page = { scene: scene, hold: hold, board: board, actor: actor, personId: personId, tag: tag, counts: {}, status: { pending: 0, refused: false }, people: [], statuses: 0 };
   function int() { return Math.floor(ctx.rnd() * 2147483647); }
   page.sync = Collab.sync({
     api: wrapApi(api, page.counts, opts.noSettled), board: board, me: { id: personId, name: tag },
     now: clk.now, setTimer: clk.setTimer, clearTimer: clk.clearTimer,
+    // who is here: the room's list (gifos.people()), as the fake world knows it
+    roster: function () {
+      return Promise.resolve((ctx.pages || []).filter(function (q) { return !q.left && !(q.g && q.g.offline); })
+        .map(function (q) { return { id: q.personId, name: q.tag, here: 'here', me: q === page }; }));
+    },
     onApply: function (els) {
       els.forEach(function (e) { const cur = scene.get(e.id); if (!cur || Collab.newer(e, cur)) scene.set(e.id, Object.assign({}, e)); });
       if (opts.changeAfterApply) page.changed();
@@ -95,6 +100,7 @@ function world(seed, roomOpt) {
   const room = makeRoom(roomOpt), rnd = mulberry32(seed);
   const ctx = { room: room, rnd: rnd, used: new Set() };
   const w = { room: room, rnd: rnd, ctx: ctx, pages: [] };
+  ctx.pages = w.pages;
   w.owner = function (pid, tag, o) { const p = makePage(room.owner(), pid, tag, ctx, o); p.isOwner = true; w.pages.push(p); p.start(); return p; };
   w.guest = function (name, pid, tag, o) {
     const g = room.guest(name), p = makePage(g, pid, tag, ctx, o); p.g = g; w.pages.push(p); p.start(); return p;
@@ -544,42 +550,44 @@ t('traffic: 30 elements dragged at once use the slower window', async function (
 
 t('presence: three pages list three people, exactly one me', async function () {
   const w = world(180), O = w.owner('own', 'o'), B = w.guest('B', 'pb', 'b'), C = w.guest('C', 'pc', 'c');
-  await w.adv(2000);
+  await w.adv(Collab.PEOPLE_MS + 500);
   [O, B, C].forEach(function (p) {
     eq(p.people.length, 3, p.actor + ' people'); const me = p.people.filter(function (x) { return x.me; });
-    eq(me.length, 1, 'one me'); eq(me[0].id, p.actor);
+    eq(me.length, 1, 'one me'); eq(me[0].id, p.actor); eq(me[0].pid, p.personId);
     eq(p.people.map(function (x) { return x.pid; }).sort(), ['own', 'pb', 'pc']);
   });
 });
 
-t('presence: a page that stops beating drops out after STALE_MS; stop() deletes its row', async function () {
+t('presence: nobody writes a heartbeat; the room letting a person go drops them; stop() deletes the pointer row', async function () {
   const w = world(181), O = w.owner('own', 'o'), B = w.guest('B', 'pb', 'b'), C = w.guest('C', 'pc', 'c');
-  await w.adv(2000); eq(O.people.length, 3);
-  C.g.offline = true; // beats no longer arrive
-  await w.adv(4000); eq(O.people.length, 3, 'still there shortly after');
-  await w.adv(Collab.STALE_MS + 4000);
+  await w.adv(Collab.PEOPLE_MS + 500); eq(O.people.length, 3);
+  await w.adv(20000);
+  [O, B, C].forEach(function (p) { eq(p.counts.presPut || 0, 0, p.actor + ' idle presence writes'); });
+  C.left = true; // the room let C go
+  await w.adv(Collab.PEOPLE_MS + 500);
   eq(O.people.map(function (x) { return x.pid; }).sort(), ['own', 'pb'], 'C dropped out'); eq(B.people.length, 2);
-  check((w.room.store.pres || {})[B.actor], 'B row exists');
+  B.sync.setPointer(5, 5); await w.adv(500);
+  check((w.room.store.pres || {})[B.actor], 'B pointer row exists');
   B.sync.stop(); await w.adv(500);
   check(!(w.room.store.pres || {})[B.actor], 'B row deleted by stop()');
-  eq(O.people.map(function (x) { return x.pid; }), ['own'], 'B gone at once');
 });
 
 t('presence: pointer is throttled and silent when alone', async function () {
   const w = world(182), O = w.owner('own', 'o'), B = w.guest('B', 'pb', 'b'), C = w.guest('C', 'pc', 'c');
-  await w.adv(2000);
+  await w.adv(Collab.PEOPLE_MS + 500);
   const c0 = B.counts.presPut || 0;
   for (let i = 0; i < 100; i++) { B.sync.setPointer(i, i * 2); await w.adv(20); }
   await w.adv(500);
   const n = (B.counts.presPut || 0) - c0;
   check(n >= 2, 'pointer was sent ' + n); check(n <= 2000 / 400 + 2 + 1, 'presence puts ' + n);
+  await w.adv(Collab.PEOPLE_MS + 500);
   const seen = O.people.filter(function (x) { return x.pid === 'pb'; })[0];
   check(seen && typeof seen.x === 'number', 'others see the pointer');
   const w2 = world(183), S = w2.owner('own', 'o');
-  await w2.adv(2000);
+  await w2.adv(Collab.PEOPLE_MS + 500);
   const s0 = S.counts.presPut || 0;
   for (let i = 0; i < 100; i++) { S.sync.setPointer(i, i); await w2.adv(20); }
-  check((S.counts.presPut || 0) - s0 <= 1, 'alone: only a heartbeat, got ' + ((S.counts.presPut || 0) - s0));
+  eq((S.counts.presPut || 0) - s0, 0, 'alone: no presence writes');
 });
 
 // ---- run ---------------------------------------------------------------------

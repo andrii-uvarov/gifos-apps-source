@@ -52,6 +52,7 @@
     'export.empty': 'The board is empty.',
     'people': '{n, plural, one {# person on this board} other {# people on this board}}',
     'guest': 'Guest',
+    'needsNewer': 'Whiteboard needs a newer GifOS to share the board. Reload the page to update. This board stays on this device.',
     'status.saved': 'All changes are shared',
     'status.saving': 'Sharing your changes…',
     'status.waiting': 'Waiting for the person who shared this board. Your changes are kept and will be sent.',

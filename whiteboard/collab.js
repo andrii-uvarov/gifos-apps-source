@@ -35,8 +35,7 @@
   var FLUSH_BUSY_MS = 400; // ...and this long when many elements move at once
   var BUSY_ROWS = 20;
   var RETRY_MS = 3000;     // a refused or lost write waits this long before the next send
-  var BEAT_MS = 3000;      // presence heartbeat
-  var STALE_MS = 10000;    // no heartbeat for this long: gone
+  var PEOPLE_MS = 2000;    // how often the room is asked who is here (a read, never a write)
   var POINTER_MS = 400;    // a moving pointer is sent at most this often
   var POINTER_MAX = 12;    // more people than this: no pointer traffic at all
   var HEAL_MS = 1500;      // how long a winner may be missing from the room before a page that has it sends it
@@ -153,9 +152,10 @@
 
     var els = api.db('els'), pres = api.db('pres');
     var hasSettled = typeof els.settled === 'function';
-    var flushTimer = 0, retryTimer = 0, beatTimer = 0, pointerTimer = 0, stopped = false;
+    var flushTimer = 0, retryTimer = 0, peopleTimer = 0, pointerTimer = 0, stopped = false;
     var refused = false, pointer = null, pointerAt = 0, extra = null;
-    var seenAt = Object.create(null), people = [], presRows = [];
+    var people = [], presRows = [], roster = [], wrotePres = false;
+    var readRoster = typeof opt.roster === 'function' ? opt.roster : null;
     var stats = { puts: 0, dels: 0, resent: 0, bytes: 0, maxBytes: 0, healed: 0 };
     var lastRows = [], healTimer = 0, healJitter = 0;
     for (var hj = 0; hj < board.actor.length; hj++) healJitter = (healJitter * 31 + board.actor.charCodeAt(hj)) % 3000;
@@ -267,57 +267,79 @@
     }
 
     // ---- who is here -----------------------------------------------------------
-    function presRow() {
+    // The room says who is here (opt.roster: gifos.people()), read every PEOPLE_MS.
+    // Nobody writes a heartbeat. A page writes its one `pres` row only when its
+    // pointer moves with somebody else on the board; that row is where the pointer is.
+    function pointerRow() {
       var row = { id: board.actor, pid: me.id, name: me.name || '', at: now() };
       if (pointer) { row.x = pointer.x; row.y = pointer.y; }
       if (extra) for (var k in extra) row[k] = extra[k];
       return row;
     }
-    function beat() {
+    function sendPointer() {
       if (stopped) return;
-      try { Promise.resolve(pres.put(presRow())).catch(function () {}); } catch (e) {}
+      wrotePres = true;
+      try { Promise.resolve(pres.put(pointerRow())).catch(function () {}); } catch (e) {}
+    }
+    function rebuild() {
+      var at = Object.create(null), out = [];
+      presRows.forEach(function (p) {
+        if (!p || typeof p.id !== 'string' || p.id.length > 200 || p.id === board.actor) return;
+        var pid = String(p.pid || '');
+        if (!pid || typeof p.x !== 'number' || typeof p.y !== 'number' || !isFinite(p.x) || !isFinite(p.y)) return;
+        if (!at[pid] || (p.at || 0) > (at[pid].at || 0)) at[pid] = p;
+      });
+      roster.forEach(function (p) {
+        if (!p || typeof p.id !== 'string' || p.id.length > 200 || p.here === 'gone') return;
+        var mine = !!p.me, ptr = mine ? null : at[p.id];
+        out.push({ id: mine ? board.actor : p.id, pid: p.id, name: String(p.name || '').slice(0, 60), me: mine,
+                   x: ptr ? ptr.x : null, y: ptr ? ptr.y : null });
+      });
+      if (!out.length) out.push({ id: board.actor, pid: String(me.id), name: String(me.name || '').slice(0, 60), me: true, x: null, y: null });
+      out.sort(function (a, b) { return a.pid < b.pid ? -1 : a.pid > b.pid ? 1 : 0; });
+      people = out;
+      onPeople(out);
     }
     function onPres(rows) {
       if (stopped) return;
       presRows = rows || [];
-      var t = now(), out = [];
-      presRows.forEach(function (p) {
-        if (!p || typeof p.id !== 'string' || p.id.length > 200) return;
-        var s = seenAt[p.id];
-        if (!s || s.at !== p.at) s = seenAt[p.id] = { at: p.at, seen: t };
-        if (t - s.seen > STALE_MS) return;
-        out.push({ id: p.id, pid: String(p.pid || p.id), name: String(p.name || '').slice(0, 60), me: p.id === board.actor,
-                   x: typeof p.x === 'number' && isFinite(p.x) ? p.x : null, y: typeof p.y === 'number' && isFinite(p.y) ? p.y : null });
+      rebuild();
+    }
+    function readPeople() {
+      if (stopped || !readRoster) return;
+      Promise.resolve().then(readRoster).then(function (list) {
+        if (stopped) return;
+        roster = (list || []).filter(function (p) { return p && p.id; });
+        rebuild();
+      }, function () {}).then(function () {
+        if (!stopped) peopleTimer = setT(readPeople, PEOPLE_MS);
       });
-      out.sort(function (a, b) { return a.id < b.id ? -1 : 1; });
-      people = out;
-      onPeople(out);
     }
     function setPointer(x, y) {
       pointer = (x == null) ? null : { x: Math.round(x), y: Math.round(y) };
       if (people.length > POINTER_MAX || people.length < 2) return;
       var wait = POINTER_MS - (now() - pointerAt);
-      if (wait <= 0) { pointerAt = now(); beat(); }
-      else if (!pointerTimer) pointerTimer = setT(function () { pointerTimer = 0; pointerAt = now(); beat(); }, wait);
+      if (wait <= 0) { pointerAt = now(); sendPointer(); }
+      else if (!pointerTimer) pointerTimer = setT(function () { pointerTimer = 0; pointerAt = now(); sendPointer(); }, wait);
     }
 
     function start() {
       els.subscribe(onRows);
       pres.subscribe(onPres);
-      beat();
-      (function loop() { beatTimer = setT(function () { beat(); onPres(presRows); loop(); }, BEAT_MS); })();
+      rebuild();
+      readPeople();
     }
     function stop() {
       flush();
       stopped = true;
-      [flushTimer, retryTimer, beatTimer, pointerTimer, healTimer].forEach(function (h) { if (h) clearT(h); });
-      try { Promise.resolve(pres.delete(board.actor)).catch(function () {}); } catch (e) {}
+      [flushTimer, retryTimer, peopleTimer, pointerTimer, healTimer].forEach(function (h) { if (h) clearT(h); });
+      if (wrotePres) { try { Promise.resolve(pres.delete(board.actor)).catch(function () {}); } catch (e) {} }
     }
 
     return { start: start, stop: stop, touch: touch, flush: flush, setPointer: setPointer,
-             setExtra: function (o) { extra = o; }, setName: function (n) { me.name = n || me.name; beat(); },
+             setExtra: function (o) { extra = o; }, setName: function (n) { me.name = n || me.name; },
              pending: pending, people: function () { return people; }, stats: stats };
   }
 
-  return { Board: Board, sync: sync, newer: newer, legal: legal, keyOf: keyOf, STALE_MS: STALE_MS };
+  return { Board: Board, sync: sync, newer: newer, legal: legal, keyOf: keyOf, PEOPLE_MS: PEOPLE_MS };
 });

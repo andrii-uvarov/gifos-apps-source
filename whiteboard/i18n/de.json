@@ -44,6 +44,7 @@
   "export.empty": "Das Board ist leer.",
   "people": "{n, plural, one {# Person auf diesem Board} other {# Personen auf diesem Board}}",
   "guest": "Gast",
+  "needsNewer": "Das Whiteboard braucht ein neueres GifOS, um das Board zu teilen. Lade die Seite neu, um zu aktualisieren. Dieses Board bleibt auf diesem Gerät.",
   "status.saved": "Alle Änderungen sind geteilt",
   "status.saving": "Änderungen werden geteilt…",
   "status.waiting": "Warte auf die Person, die dieses Board geteilt hat. Deine Änderungen bleiben erhalten und werden gesendet.",
