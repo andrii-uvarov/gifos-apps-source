@@ -12,6 +12,9 @@
 (function () {
   'use strict';
   var POLL_MS = 2000, ORDER_WAIT_MS = 45000, HOST_GONE_MS = 60000, EMPTY_MS = 20000;
+  // Out of the room while the order stands (a password change sends every guest to the door): the host's page wakes
+  // this bot again with the room's new password. Past this long outside, the bot stops and keeps what it has.
+  var DOOR_MS = HOST_GONE_MS;
   var T = window.MeetingTranscriber = { active: {}, log: [], audioHeld: 0, last: null };
   var el = function (id) { return document.getElementById(id); };
   if (!gifos.meet || typeof gifos.meet.hostBot !== 'function' || typeof gifos.meet.onHostWake !== 'function') {
@@ -48,13 +51,24 @@
 
   // ONE HOSTED MEETING.
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+  function botName() { return (el('hb-name').value || '').trim() || 'Meeting Bot'; }
+  function joinFor(job) {
+    job.joinedPw = job.password;
+    return gifos.meet.join(job.link, job.password, botName(), { bot: true, guest: true, hb: job.claim ? { claim: job.claim } : undefined });
+  }
   function record(w) {
     var room = String(w.room || w.link || '');
-    if (!w.link || T.active[room]) return;
-    var job = T.active[room] = { room: room, tok: w.tok, host: w.host || '', started: Date.now(), clips: [], captions: [], id: '', seen: {}, phase: 'joining' };
-    var name = (el('hb-name').value || '').trim() || 'Meeting Bot';
+    if (!w.link) return;
+    var cur = T.active[room];
+    if (cur) {
+      // The same order's wake again: the host's page hands the room's password as it is now. A job of another order
+      // is left alone.
+      if (cur.tok === w.tok) { cur.password = w.password || ''; if (w.claim) cur.claim = w.claim; cur.wakes = (cur.wakes || 0) + 1; }
+      return;
+    }
+    var job = T.active[room] = { room: room, tok: w.tok, link: w.link, password: w.password || '', claim: w.claim || '', host: w.host || '', started: Date.now(), clips: [], captions: [], id: '', seen: {}, phase: 'joining', wakes: 1 };
     note('Joining ' + (w.host ? w.host + "'s" : 'your') + ' meeting to transcribe it.');
-    return gifos.meet.join(w.link, w.password || '', name, { bot: true, guest: true }).then(function (sess) {
+    return joinFor(job).then(function (sess) {
       job.id = sess.meetingId;
       // Keep the room's transcript on this seat: the share pictures are taken only where a transcript is kept.
       return gifos.meet.transcribe(job.id, false).catch(function () {});
@@ -92,12 +106,34 @@
       T.audioHeld = countAudio();
     });
   }
+  // Back in after a password change: a new session with the password the host's latest wake carried. The clips so far
+  // stay in this job; the new seat records from here on.
+  function rejoin(job) {
+    note('Back to the meeting with the password the host gave this bot.');
+    var old = job.id;
+    // The old seat is at the door; it is let go (a few seconds at most: a reloading session may not answer).
+    return (old ? Promise.race([gifos.meet.leave(old).catch(function () {}), wait(3000)]) : Promise.resolve()).then(function () { return joinFor(job); }).then(function (sess) {
+      job.id = sess.meetingId;
+      return gifos.meet.transcribe(job.id, false).catch(function () {});
+    }).then(function () { return gifos.meet.speakers(job.id, true); }).then(function () { job.rejoins = (job.rejoins || 0) + 1; }, function (e) { note('Could not get back in yet: ' + String(e && e.message || e)); });
+  }
   function watch(job) {
-    var hostGoneAt = 0, emptyAt = 0;
+    var hostGoneAt = 0, emptyAt = 0, outAt = 0;
     var loop = function () {
       if (job.phase !== 'recording') return null;
-      return wait(POLL_MS).then(function () { return pull(job); }).then(function () { return gifos.meet.hostOrder(job.id); }).then(function (o) {
+      return wait(POLL_MS).then(function () { return pull(job).catch(function () {}); }).then(function () { return gifos.meet.hostOrder(job.id).catch(function () { return { on: false, inRoom: false }; }); }).then(function (o) {
         var now = Date.now();
+        // Outside the room (the door, a reload) this seat cannot see the order: that is not the host stopping it.
+        var blind = !!o && 'inRoom' in o && !o.on && o.tok !== job.tok;   // at the door, or in but the order not heard yet
+        if (blind) {
+          outAt = outAt || now;
+          if (now - outAt > DOOR_MS) { job.why = o.inRoom ? 'The host stopped the recording.' : 'The bot could not get back into the meeting.'; return end(job); }
+          if (job.password !== job.joinedPw) return rejoin(job).then(loop);
+          return loop();
+        }
+        outAt = 0;
+        // Seen withdrawn (its own tok, off) or replaced by another order. A GifOS without the three answers (no inRoom)
+        // reads absence as the end, as before.
         if (!o || !o.on || o.tok !== job.tok) { job.why = 'The host stopped the recording.'; return end(job); }
         hostGoneAt = o.hostHere ? 0 : (hostGoneAt || now);
         emptyAt = o.people > 0 ? 0 : (emptyAt || now);

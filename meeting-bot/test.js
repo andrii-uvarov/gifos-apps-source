@@ -29,7 +29,7 @@ const control = fs.readFileSync(path.join(APP, 'CONTROL.md'), 'utf8');
 const tr = fs.readFileSync(path.join(APP, 'transcriber.js'), 'utf8');
 check('setup: "Join and transcribe every meeting I host" with the consent line', /Join and transcribe every meeting I host/.test(html) && /responsible for getting consent to record where the law requires it/.test(html));
 check('the transcriber reaches no network and loads after the app', !/\bfetch\s*\(/.test(tr) && !/WebSocket/.test(tr) && html.indexOf('transcriber.js') > html.indexOf('app.js'));
-check('the host bot joins as a guest bot seat and records only on the host order with its token', /\{ bot: true, guest: true \}/.test(tr) && /o\.on && o\.tok === job\.tok/.test(tr));
+check('the host bot joins as a guest bot seat and records only on the host order with its token', /\{ bot: true, guest: true, hb: /.test(tr) && /o\.on && o\.tok === job\.tok/.test(tr));
 check('each clip is written in its speaker language with the names as prompt', /language: r\.lang \|\| 'auto', prompt: prompt/.test(tr));
 check('a clip\'s audio is dropped only after its line is saved', /meetDb\.put\(rec\)\.then\(function \(\) \{ return dropHeld\(id, \[r\]\)/.test(tr));
 check('Speech to text is a declared AI role', manifest.capabilities.ai.indexOf('stt') >= 0);
@@ -729,7 +729,7 @@ P.derive('harbor-maple', suggestion.password).then(function (a) {
       check('KDF room is stable and 32 hex chars', a.room === b.room && /^[a-f0-9]{32}$/.test(a.room), a.room);
       check('KDF password is stable and not the room', a.password === b.password && a.password !== a.room && /^[a-f0-9]{32}$/.test(a.password));
       check('a different password derives a different room', c.room !== a.room);
-      return voiceUnits().then(appCase).then(stepDownCase).then(joinFailCase).then(stageCase).then(keepCase).then(function () {
+      return voiceUnits().then(appCase).then(stepDownCase).then(joinFailCase).then(stageCase).then(keepCase).then(pwBootCase).then(function () {
         console.log(failures ? ('\n' + failures + ' FAILURE(S)') : '\nALL PASS');
         process.exit(failures ? 1 : 0);
       });
@@ -740,3 +740,72 @@ P.derive('harbor-maple', suggestion.password).then(function (a) {
   console.error(e);
   process.exit(1);
 });
+
+// THE HOST'S BOT ACROSS A PASSWORD CHANGE (transcriber.js). A deterministic replay of the session the OS gives the app:
+// the bot records, a password change sends its seat to the door (hostOrder: inRoom false), the host's page wakes it
+// again with the new password and the same order, and the bot joins again with that password and the claim, keeping the
+// clips it had. Only an order it SEES withdrawn ends the job. Fake clock: every wait is a turn of the event loop.
+function pwBootCase() {
+  const fake = (variant) => {
+    const ev = { joins: [], leaves: [], wake: null, seq: 0 };
+    const state = { inRoom: true, on: true, tok: 'hr_1', clips: 0 };
+    const dbs = {};
+    const els = {};
+    const elOf = (id) => els[id] || (els[id] = { id, value: '', checked: false, disabled: false, textContent: '', innerHTML: '', style: {}, children: [], appendChild() {}, addEventListener() {}, querySelector() { return null; } });
+    let now = 1000;
+    const sb = {
+      console, Math, Object, Array, JSON, String, Number, Boolean, Error, RegExp, Promise, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Blob, crypto,
+      Date: Object.assign(function () { return new Date(now); }, { now: () => now }),
+      setTimeout: (f, ms) => { now += ms || 0; setImmediate(f); return 1; }, clearTimeout() {},
+      document: { getElementById: elOf, createElement: () => elOf('x' + Math.random()), body: elOf('body') },
+      gifos: {
+        db: (name) => {   // in memory, one Map per collection (the held-audio store included)
+          const m = dbs[name] = dbs[name] || new Map();
+          return { put: (v) => { m.set(v.id, structuredClone(v)); return Promise.resolve(v); }, get: (id) => Promise.resolve(m.has(id) ? structuredClone(m.get(id)) : null),
+            getAll: () => Promise.resolve(Array.from(m.values()).map((v) => structuredClone(v))), delete: (id) => { m.delete(id); return Promise.resolve(true); }, subscribe() { return function () {}; } };
+        },
+        ai: { stt: () => Promise.resolve({ text: 'hello there', language: 'en' }) },
+        meet: {
+          hostBot: () => Promise.resolve({ on: true, name: 'Meeting Bot' }),
+          onHostWake: (cb) => { ev.wake = cb; },
+          onTranscriptLine() {},
+          join: (link, pw, name, o) => { ev.joins.push({ pw, claim: o && o.hb && o.hb.claim }); state.inRoom = true; return Promise.resolve({ meetingId: 'mt_' + (++ev.seq) }); },
+          leave: (id) => { ev.leaves.push(id); return Promise.resolve({ ok: true }); },
+          transcribe: () => Promise.resolve({}), speakers: () => Promise.resolve({ on: true, held: 0 }), shots: () => Promise.resolve({ shots: [] }),
+          speakerClips: () => { const c = []; if (state.inRoom && state.clips < 40) { state.clips++; c.push({ id: 'k_ada', name: 'Ada', lang: 'en', at: now, end: now + 1000, bytes: new Uint8Array(4), mime: 'audio/webm' }); } return Promise.resolve({ clips: c, held: 0 }); },
+          hostOrder: () => Promise.resolve(variant === 'old' ? (state.inRoom && state.on ? { on: true, tok: state.tok, hostHere: true, people: 1 } : { on: false })
+            : !state.inRoom ? { on: false, tok: '', inRoom: false } : state.on ? { on: true, inRoom: true, tok: state.tok, hostHere: true, people: 1 } : { on: false, inRoom: true, tok: state.tok })
+        }
+      }
+    };
+    sb.window = sb; sb.globalThis = sb;
+    vm.createContext(sb);
+    vm.runInContext(tr, sb, { filename: 'transcriber.js' });
+    return { sb, ev, state, T: sb.MeetingTranscriber, tick: (n) => new Promise((r) => { let k = 0; const go = () => (++k >= n ? r() : setImmediate(go)); go(); }) };
+  };
+  const run = (variant) => {
+    const f = fake(variant);
+    f.ev.wake({ link: 'https://x/run.html#room=r&v=v', password: '', tok: 'hr_1', claim: 'c1', host: 'Hana', room: 'r' });
+    return f.tick(200).then(() => {
+      f.state.inRoom = false;   // pw-boot: the seat is at the door, the old password no longer opens it
+      return f.tick(30);
+    }).then(() => {
+      f.ev.wake({ link: 'https://x/run.html#room=r&v=v', password: 'pw1', tok: 'hr_1', claim: 'c1', host: 'Hana', room: 'r' });
+      return f.tick(400);
+    }).then(() => {
+      const mid = { phase: (f.T.active.r || {}).phase, clips: ((f.T.active.r || {}).clips || []).length, last: f.T.last && f.T.last.why, log: f.T.log.map((x) => x.text) };
+      f.state.on = false;   // the host stops the recording: seen withdrawn
+      return f.tick(2000).then(() => ({ f, mid }));
+    });
+  };
+  return run('new').then(({ f, mid }) => {
+    check('pw-boot: the bot is still recording the same job after the password change', mid.phase === 'recording' && !mid.last, JSON.stringify(mid).slice(0, 200));
+    check('pw-boot: it joined again with the new password and the summon claim', f.ev.joins.length === 2 && f.ev.joins[1].pw === 'pw1' && f.ev.joins[1].claim === 'c1', JSON.stringify(f.ev.joins));
+    check('pw-boot: the old seat was let go', f.ev.leaves.indexOf('mt_1') >= 0, JSON.stringify(f.ev.leaves));
+    const L = f.T.last;
+    check('pw-boot: the order seen withdrawn ends it, with clips from before and after', !!L && /host stopped/.test(L.why) && L.lines.length >= 3, JSON.stringify(L && { why: L.why, lines: L.lines.length }));
+    return run('old');
+  }).then(({ f, mid }) => {
+    check('pw-boot (a GifOS without the three answers): absence still ends the job, as before', /host stopped/.test(mid.last || '') || (mid.phase === 'ending' && mid.log.some((t) => /The host stopped the recording/.test(t))), JSON.stringify(mid).slice(0, 300));
+  });
+}
