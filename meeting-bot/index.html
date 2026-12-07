@@ -69,7 +69,12 @@
   <fieldset id="hostbot">
     <legend>Every meeting I host</legend>
     <label><input type="checkbox" id="hb-on"> Join and transcribe every meeting I host</label>
-    <label>Bot name <input id="hb-name" type="text" autocomplete="off" maxlength="40" value="Meeting Bot"></label>
+    <label>Bot name <input id="hb-name" type="text" autocomplete="off" maxlength="24" value="Meeting Bot"></label>
+    <div id="hb-where" role="radiogroup" aria-label="Where the bot runs">
+      <label><input type="radio" name="hb-where" id="hb-where-local" value="local" checked> On this device</label>
+      <label><input type="radio" name="hb-where" id="hb-where-hosted" value="hosted"> Hosted (needs the Hosted bot add-on)</label>
+    </div>
+    <p class="muted" id="hb-hosted-note" hidden>Hosted: the same bot joins from a GifOS server, so it keeps recording after you leave the meeting. While it records and writes the transcript, that server hears the audio; the audio is then deleted, and the transcript comes back encrypted so only devices with your add-on can open it.</p>
     <p class="muted">When you host a meeting on this device, the bot joins it, records each speaker and writes a transcript with pictures of shared screens. Everyone in the meeting sees a recording notice from you. The audio is deleted after the transcript is made, and the transcript stays here.</p>
     <p class="muted"><b>You're responsible for getting consent to record where the law requires it.</b></p>
     <p id="hb-status" class="muted"></p>
@@ -77,6 +82,7 @@
   </fieldset>
   <section id="history">
     <h2>Past meetings</h2>
+    <p><button type="button" id="hb-look" hidden>Look for results</button></p>
     <div id="hb-list"></div>
     <div id="hb-view"></div>
   </section>

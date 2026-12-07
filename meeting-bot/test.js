@@ -625,7 +625,7 @@ P.derive('harbor-maple', suggestion.password).then(function (a) {
       check('KDF room is stable and 32 hex chars', a.room === b.room && /^[a-f0-9]{32}$/.test(a.room), a.room);
       check('KDF password is stable and not the room', a.password === b.password && a.password !== a.room && /^[a-f0-9]{32}$/.test(a.password));
       check('a different password derives a different room', c.room !== a.room);
-      return voiceUnits().then(appCase).then(stepDownCase).then(joinFailCase).then(stageCase).then(function () {
+      return voiceUnits().then(appCase).then(stepDownCase).then(joinFailCase).then(stageCase).then(hostedCase).then(function () {
         console.log(failures ? ('\n' + failures + ' FAILURE(S)') : '\nALL PASS');
         process.exit(failures ? 1 : 0);
       });
@@ -636,3 +636,56 @@ P.derive('harbor-maple', suggestion.password).then(function (a) {
   console.error(e);
   process.exit(1);
 });
+
+// HOSTED: the setup choice (On this device / Hosted), the download zip carries transcript.json, and a hosted result zip
+// (the same zip, from a copy of this app on a GifOS server, plus job.json) is filed as a meeting kept here, then deleted
+// on the server. transcriber.js runs in a vm with an in-memory gifos.db and a stand-in page.
+function hostedCase() {
+  check('setup offers On this device and Hosted (needs the Hosted bot add-on), and Look for results', /id="hb-where-local"[^>]*> On this device/.test(html) && /id="hb-where-hosted"[^>]*> Hosted \(needs the Hosted bot add-on\)/.test(html) && /id="hb-look"[^>]*>Look for results/.test(html));
+  const els = {};
+  const el = (id) => els[id] || (els[id] = { id, value: '', checked: false, disabled: false, hidden: false, textContent: '', title: '', parentNode: { title: '' }, dataset: {}, style: {}, children: [], on: {}, addEventListener(t, f) { this.on[t] = f; }, appendChild(c) { this.children.push(c); return c; }, removeChild() {}, get firstChild() { return null; } });
+  const dbs = {};
+  const db = (name) => dbs[name] || (dbs[name] = { rows: new Map(), subs: [], put(r) { this.rows.set(r.id, r); this.subs.forEach((f) => f([...this.rows.values()])); return Promise.resolve(); }, get(id) { return Promise.resolve(this.rows.get(id) || null); }, getAll() { return Promise.resolve([...this.rows.values()]); }, delete(id) { this.rows.delete(id); return Promise.resolve(); }, subscribe(f) { this.subs.push(f); f([...this.rows.values()]); } });
+  const hostBotCalls = [], done = [];
+  let results = [];
+  const gifos = { db, meet: {
+    hostBot: (o) => { if (o) hostBotCalls.push(o); return Promise.resolve(o ? { on: o.on, name: o.name, where: o.where || 'local' } : { on: true, name: 'Ada notes', where: 'hosted' }); },
+    onHostWake() {}, onTranscriptLine() {},
+    hostedResults: (o) => Promise.resolve(results.splice(0)), hostedDone: (it) => { done.push(it); return Promise.resolve(true); },
+  }, file: { save() {} } };
+  const ctx = { window: {}, document: { getElementById: el, createElement: (t) => el('new-' + Math.random()) }, gifos, URL: { createObjectURL: () => 'blob:x' }, Blob, Response, TextEncoder, TextDecoder, DecompressionStream: globalThis.DecompressionStream, setTimeout, clearTimeout, Promise, Uint8Array, Uint32Array, DataView, ArrayBuffer, Date, JSON, Math, String, Object, Array };
+  ctx.window = ctx;
+  vm.createContext(ctx);
+  vm.runInContext(tr, ctx);
+  const T = ctx.MeetingTranscriber;
+  return new Promise((r) => setTimeout(r, 20)).then(() => {
+    check('a hosted setup paints Hosted, its note and Look for results', els['hb-where-hosted'].checked === true && els['hb-hosted-note'].hidden === false && els['hb-look'].hidden === false);
+    els['hb-on'].checked = true; els['hb-where-local'].checked = false; els['hb-where-hosted'].checked = true;
+    return els['hb-where-hosted'].on.change();
+  }).then(() => {
+    check('choosing Hosted saves where: hosted through the OS', hostBotCalls.some((c) => c.on === true && c.where === 'hosted'));
+    // a meeting kept here, as the hosted bot's copy of this app writes it
+    const rec = { id: 'm1', room: 'r', host: 'Ada', bot: 'Ada notes', orderBy: 'Ada', started: 1765100000000, ended: 1765100600000, speakers: [{ id: 'p1', name: 'Bob', lang: 'de' }], lines: [{ at: 1765100001000, end: 1765100003000, byId: 'p1', by: 'Bob', lang: 'de', text: 'Guten Morgen' }], shots: [{ id: 'm1_s0', at: 1765100002000, name: 'Bob', w: 2, h: 2, mime: 'image/jpeg' }], audio: { deleted: true } };
+    return db('shots').put({ id: 'm1_s0', meeting: 'm1', mime: 'image/jpeg', bytes: new Uint8Array([255, 216, 1, 2, 3]) }).then(() => T.build(rec));
+  }).then((blob) => blob.arrayBuffer()).then((ab) => {
+    const zip = new Uint8Array(ab);
+    return T.unzip(zip).then((files) => {
+      check('the download zip carries transcript.json with where each picture is', !!files['transcript.json'] && JSON.parse(new TextDecoder().decode(files['transcript.json'])).shotFiles.m1_s0 === Object.keys(files).find((n) => /^shots\//.test(n)));
+      db('meetings').rows.clear(); db('shots').rows.clear();
+      results = [{ box: 'hb1', job: 'J0b_abcdefghijklmnopqr', subId: 'I-ADDON0001', bytes: zip }];
+      els['hb-look'].on.click();
+      return new Promise((r) => setTimeout(r, 50));
+    });
+  }).then(() => {
+    const m = db('meetings').rows.get('hJ0b_abcdefghijklmnopqr');
+    check('Look for results files the hosted transcript as a meeting kept here', !!m && m.lines[0].text === 'Guten Morgen' && m.speakers[0].lang === 'de' && m.hosted.box === 'hb1', m && JSON.stringify(m).slice(0, 200));
+    const sh = m && db('shots').rows.get(m.shots[0].id);
+    check('its picture is filed with it', !!sh && sh.bytes.length === 5 && sh.meeting === m.id);
+    check('then it is deleted on the server (hostedDone with that result)', done.length === 1 && done[0].job === 'J0b_abcdefghijklmnopqr');
+    results = [{ box: 'hb1', job: 'J1b_abcdefghijklmnopqr', subId: 'I-ADDON0001', bytes: new Uint8Array([1, 2, 3]) }];
+    return T.lookHosted(true);
+  }).then((n) => {
+    check('a result that is not a transcript is not filed and not deleted', n === 0 && done.length === 1 && !db('meetings').rows.has('hJ1b_abcdefghijklmnopqr'));
+    check('a hosted bot keeps recording after the host leaves (host-gone rule skipped when hosted)', /hostGoneAt && !job\.hosted/.test(tr) && /hosted: w\.hosted === true/.test(tr));
+  });
+}
