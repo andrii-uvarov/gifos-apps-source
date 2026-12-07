@@ -6,11 +6,12 @@
  * notice from that order). Each person is recorded on their own, cut at their pauses and labelled with
  * their seat's name and language. When the meeting ends the clips are written down here with the
  * Speech to text model you picked (Whisper on this device by default), placed in time with the
- * pictures of shared screens, kept in this app, and the audio is thrown away and checked gone.
+ * pictures of shared screens, kept in this app, and the audio is thrown away and checked gone. Until every clip is
+ * written the audio is kept on this device, encrypted, and the write-down is retried; the host sees it pending.
  */
 (function () {
   'use strict';
-  var POLL_MS = 2000, ORDER_WAIT_MS = 45000, HOST_GONE_MS = 60000, EMPTY_MS = 20000, STT_RETRY_MS = 3000;
+  var POLL_MS = 2000, ORDER_WAIT_MS = 45000, HOST_GONE_MS = 60000, EMPTY_MS = 20000;
   var T = window.MeetingTranscriber = { active: {}, log: [], audioHeld: 0, last: null };
   var el = function (id) { return document.getElementById(id); };
   if (!gifos.meet || typeof gifos.meet.hostBot !== 'function' || typeof gifos.meet.onHostWake !== 'function') {
@@ -122,87 +123,240 @@
       .then(function () { job.shots = shots; return finish(job); });
   }
 
-  // AFTER THE MEETING: write each clip down, place the pictures, keep it, throw the audio away.
+  // AFTER THE MEETING: keep the audio (encrypted, on this device), write each clip down, keep the transcript, and drop
+  // each clip's audio only once its line is saved. A clip the speech model cannot write yet (its model could not be
+  // downloaded, the engine failed, or it gave no words for speech) keeps its audio and is tried again with a growing
+  // wait, after a restart of the app too. The host sees "Transcript pending" and can retry at once. Held audio is
+  // bounded: HOLD_MAX_MS old at most, HOLD_MAX_BYTES on this device at most (the oldest meeting gives way first).
+  var STT_BACKOFF_MS = [10000, 30000, 60000, 120000, 300000, 600000, 1800000];
+  var HOLD_MAX_MS = 7 * 24 * 3600 * 1000, HOLD_MAX_BYTES = 256 * 1024 * 1024, CLIP_TRIES = 4;
+  var RESUME_MS = 2000;   // a reopened app lets the meeting page settle before it writes a pending meeting down
+  var heldDb = gifos.db('held'), keyDb = gifos.db('heldkeys');
+  T.held = {};      // meeting id -> clips still held on this device
+  T.timers = {};    // meeting id -> the next retry
+  T.running = {};   // meeting id -> a write-down in progress
   function names(job) {
     var out = [];
     Object.keys(job.seen).forEach(function (k) { var n = job.seen[k].name; if (n && out.indexOf(n) < 0) out.push(n); });
     if (job.host && out.indexOf(job.host) < 0) out.push(job.host);
     return out;
   }
-  function transcribeAll(job) {
-    var prompt = names(job).join(', ');
-    job.clips.sort(function (a, b) { return a.at - b.at; });
-    var said = {}, failed = {};
-    var clean = function (t) { return String(t || '').replace(/\[[^\]]*\]|\([^)]*\)|[\u266a\u266b*]/g, ' ').replace(/\s+/g, ' ').trim(); };
-    // One pass over the clips; a clip that fails (the model may still be arriving on this device on the first calls)
-    // waits for a second pass, when the model is here. Each clip's audio is dropped as soon as it is written.
-    var pass = function (list, n) {
-      var i = 0;
-      var next = function () {
-        if (i >= list.length) return Promise.resolve();
-        var c = list[i++];
-        note('Writing down ' + i + ' of ' + list.length + (n ? ' (again)' : '') + (c.name ? ' (' + c.name + ')' : '') + '\u2026');
-        return gifos.ai.stt({ bytes: c.bytes, mime: c.mime, language: c.lang || 'auto', prompt: prompt }).then(function (r) {
-          said[c.at + c.id] = { c: c, text: clean(r && r.text), lang: (r && r.language) || c.lang || '' };
-          delete failed[c.at + c.id];
-          c.bytes = null;
-        }, function (e) { failed[c.at + c.id] = { c: c, error: String(e && e.message || e) }; }).then(function () { T.audioHeld = countAudio(); return next(); });
-      };
-      return next();
-    };
-    return pass(job.clips, 0).then(function () {
-      var again = Object.keys(failed).map(function (k) { return failed[k].c; });
-      return again.length ? wait(STT_RETRY_MS).then(function () { return pass(again, 1); }) : null;
-    }).then(function () {
-      var lines = [];
-      job.clips.forEach(function (c) {
-        var k = c.at + c.id, ok = said[k], bad = failed[k];
-        c.bytes = null;
-        if (ok) { if (ok.text) lines.push({ at: c.at, end: c.end, byId: c.id, by: c.name || 'Someone', lang: ok.lang, text: ok.text }); return; }
-        // The speech model could not write this clip: the meeting's own caption lines from that person at that time
-        // stand in (said so in the line), and the audio is still deleted.
-        var from = (job.captions || []).filter(function (x) { return x.by === c.name && x.at >= c.at - 2000 && x.at <= c.end + 6000 && !x.used; });
-        from.forEach(function (x) { x.used = true; });
-        var text = from.map(function (x) { return x.text; }).join(' ').trim();
-        lines.push({ at: c.at, end: c.end, byId: c.id, by: c.name || 'Someone', lang: c.lang || '', text: text, src: text ? 'captions' : '', error: bad ? bad.error : 'not written' });
-      });
-      T.audioHeld = countAudio();
-      return lines;
-    });
-  }
   function countAudio() {
     var n = 0;
     Object.keys(T.active).forEach(function (k) { (T.active[k].clips || []).forEach(function (c) { if (c && c.bytes) n++; }); });
+    Object.keys(T.held).forEach(function (k) { n += T.held[k] || 0; });
     return n;
+  }
+  // The held audio is sealed with a key of its own per meeting (AES-GCM). The key is deleted first when the meeting
+  // is done, so any copy of the audio left behind on the disk cannot be read.
+  function u8(b) { return b instanceof Uint8Array ? b : new Uint8Array(b && b.buffer ? b.buffer.slice(b.byteOffset || 0, (b.byteOffset || 0) + b.byteLength) : b); }
+  function meetingKey(id, make) {
+    return keyDb.get(id).then(function (row) {
+      if (row && row.raw) return u8(row.raw);
+      if (!make) return null;
+      var raw = crypto.getRandomValues(new Uint8Array(32));
+      return keyDb.put({ id: id, raw: raw }).then(function () { return raw; });
+    }).then(function (raw) { return raw ? crypto.subtle.importKey('raw', raw, 'AES-GCM', false, ['encrypt', 'decrypt']) : null; });
+  }
+  function seal(key, bytes) {
+    var iv = crypto.getRandomValues(new Uint8Array(12));
+    return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, key, u8(bytes)).then(function (ct) { return { iv: iv, data: new Uint8Array(ct) }; });
+  }
+  function unseal(key, row) { return crypto.subtle.decrypt({ name: 'AES-GCM', iv: u8(row.iv) }, key, u8(row.data)); }
+  function clipKey(c) { return String(c.at) + '|' + String(c.id); }
+  function heldOf(id) {
+    return heldDb.getAll().then(function (rows) { return (rows || []).filter(function (r) { return r && r.meeting === id; }).sort(function (a, b) { return a.at - b.at; }); });
+  }
+  function dropHeld(id, rows) {
+    return Promise.all(rows.map(function (r) { return heldDb.delete(r.id).catch(function () {}); })).then(function () { return heldOf(id); }).then(function (left) {
+      T.held[id] = left.length;
+      if (!left.length) { delete T.held[id]; return keyDb.delete(id).catch(function () {}).then(function () { return 0; }); }
+      return left.length;
+    });
+  }
+  // Keep every clip before anything is written down: the audio survives a failed model, a crash or a closed tab.
+  function hold(id, clips) {
+    return meetingKey(id, true).then(function (key) {
+      var n = 0, bytes = 0;
+      var next = function () {
+        if (n >= clips.length) return Promise.resolve(bytes);
+        var c = clips[n++];
+        if (!c.bytes) return next();
+        return seal(key, c.bytes).then(function (s) {
+          bytes += s.data.length;
+          return heldDb.put({ id: id + '_c' + n, meeting: id, k: clipKey(c), at: c.at, end: c.end, sid: c.id, name: c.name || '', lang: c.lang || '', mime: c.mime || '', iv: s.iv, data: s.data, tries: 0 });
+        }).then(function () { c.bytes = null; T.held[id] = (T.held[id] || 0) + 1; T.audioHeld = countAudio(); return next(); });
+      };
+      return next();
+    });
+  }
+  // The bound: drop the oldest pending meetings' audio until this device holds at most HOLD_MAX_BYTES, and any held
+  // longer than HOLD_MAX_MS. Their unwritten clips stand in from the meeting's captions, said so in the transcript.
+  function bound(keepId) {
+    return meetDb.getAll().then(function (all) {
+      var pend = (all || []).filter(function (r) { return r && r.status === 'pending'; }).sort(function (a, b) { return a.started - b.started; });
+      var total = pend.reduce(function (s, r) { return s + ((r.pending && r.pending.bytes) || 0); }, 0), now = Date.now(), out = [];
+      pend.forEach(function (r) {
+        var old = now - ((r.pending && r.pending.since) || r.ended || now) > HOLD_MAX_MS;
+        if (r.id !== keepId && (old || total > HOLD_MAX_BYTES)) { total -= (r.pending && r.pending.bytes) || 0; out.push(expire(r, old ? 'held too long' : 'room for newer meetings')); }
+      });
+      return Promise.all(out);
+    });
+  }
+  function expire(rec, why) {
+    return heldOf(rec.id).then(function (rows) {
+      clearTimeout(T.timers[rec.id]); delete T.timers[rec.id];
+      return keyDb.delete(rec.id).catch(function () {}).then(function () { return dropHeld(rec.id, rows); }).then(function () {
+        rows.forEach(function (r) { rec.lines.push(standIn(rec, r, 'The audio was deleted unwritten (' + why + ').')); });
+        rec.lines.sort(function (a, b) { return a.at - b.at; });
+        rec.status = 'done'; rec.lost = rows.length;
+        rec.audio = { deleted: true, page: 0, app: 0, at: Date.now() };
+        delete rec.pending; delete rec.captions;
+        return meetDb.put(rec);
+      });
+    });
+  }
+  // A clip the speech model could not write: the meeting's own caption lines from that person at that time stand in
+  // (said so in the line).
+  function standIn(rec, r, error) {
+    var from = (rec.captions || []).filter(function (x) { return x.by === r.name && x.at >= r.at - 2000 && x.at <= r.end + 6000 && !x.used; });
+    from.forEach(function (x) { x.used = true; });
+    var text = from.map(function (x) { return x.text; }).join(' ').trim();
+    return { k: r.k, at: r.at, end: r.end, byId: r.sid, by: r.name || 'Someone', lang: r.lang || '', text: text, src: text ? 'captions' : '', error: error };
+  }
+  var clean = function (t) { return String(t || '').replace(/\[[^\]]*\]|\([^)]*\)|[♪♫*]/g, ' ').replace(/\s+/g, ' ').trim(); };
+  // One write-down attempt over a meeting's held clips. Each written clip's line is saved, then its audio is dropped.
+  // Two failures in a row stop the attempt, and the next one waits (STT_BACKOFF_MS). A failure counts as a try of the
+  // clip's own only when the engine is shown to work (other clips were written in that attempt, or the engine answered
+  // with no words, or the clip's sealed audio cannot be read); a model that cannot load never uses up a clip's tries.
+  // After CLIP_TRIES of its own the clip stands in from the captions and its audio goes.
+  function writeDown(id) {
+    if (T.running[id]) return T.running[id];
+    clearTimeout(T.timers[id]); delete T.timers[id];
+    var p = Promise.all([meetDb.get(id), heldOf(id), meetingKey(id, false)]).then(function (got) {
+      var rec = got[0], rows = got[1], key = got[2];
+      if (!rec) return null;
+      if (!rows.length) return settle(rec, []);
+      if (!key) return expire(rec, 'its key is gone').then(function () { return settle(rec, []); });
+      // Each attempt starts two clips further on, so two clips that cannot be written never hold back the rest.
+      var from = (2 * ((rec.pending && rec.pending.tries) || 0)) % rows.length;
+      rows = rows.slice(from).concat(rows.slice(0, from));
+      var prompt = (rec.prompt || '');
+      var wrote = 0, failsInRow = 0, failed = [], n = 0, error = '';
+      var step = function () {
+        if (n >= rows.length || failsInRow >= 2) return Promise.resolve();
+        var r = rows[n++];
+        note('Writing down ' + n + ' of ' + rows.length + (rec.pending && rec.pending.tries ? ' (try ' + (rec.pending.tries + 1) + ')' : '') + (r.name ? ' (' + r.name + ')' : '') + '…');
+        return unseal(key, r).catch(function (e) { e = e instanceof Error ? e : new Error(String(e)); e.clip = true; throw e; }).then(function (bytes) {
+          return gifos.ai.stt({ bytes: bytes, mime: r.mime, language: r.lang || 'auto', prompt: prompt });
+        }).then(function (out) {
+          var text = clean(out && out.text), silent = !!(out && out.raw && out.raw.silent);
+          // The engine answered, so the model works: this failure is the clip's own.
+          if (!text && !silent) { var nw = new Error('No words came back for speech.'); nw.clip = true; throw nw; }
+          return { text: text, out: out };
+        }).then(function (w) {
+          var text = w.text, out = w.out;
+          if (text) rec.lines.push({ k: r.k, at: r.at, end: r.end, byId: r.sid, by: r.name || 'Someone', lang: (out && out.language) || r.lang || '', text: text });
+          rec.lines.sort(function (a, b) { return a.at - b.at; });
+          wrote++; failsInRow = 0;
+          // The line is saved first; only then is this clip's audio dropped.
+          return meetDb.put(rec).then(function () { return dropHeld(id, [r]); }).then(function () { T.audioHeld = countAudio(); });
+        }, function (e) { failsInRow++; error = String(e && e.message || e); r.own = !!(e && e.clip); failed.push(r); }).then(step);
+      };
+      return step().then(function () {
+        // A failure is the clip's own when other clips were written in this attempt, or the engine answered for it.
+        var own = failed.filter(function (r) { return wrote || r.own; });
+        if (!own.length) return settle(rec, null, error);
+        var gone = [];
+        return Promise.all(own.map(function (r) {
+          delete r.own;
+          r.tries = (r.tries || 0) + 1;
+          if (r.tries >= CLIP_TRIES) { gone.push(r); rec.lines.push(standIn(rec, r, error || 'not written')); return null; }
+          return heldDb.put(r).catch(function () {});
+        })).then(function () { rec.lines.sort(function (a, b) { return a.at - b.at; }); return meetDb.put(rec); })
+          .then(function () { return gone.length ? dropHeld(id, gone) : null; })
+          .then(function () { return heldOf(id); }).then(function (left) { return settle(rec, left, error); });
+      });
+    });
+    T.running[id] = p;
+    var off = function () { delete T.running[id]; };
+    p.then(off, off);
+    return p.catch(function (e) { note('Writing down stopped: ' + String(e && e.message || e)); return meetDb.get(id).then(function (rec) { return rec ? settle(rec, null, String(e && e.message || e)) : null; }); });
+  }
+  // left: the clips still held ([] = none, null = read them). Done when none is left; pending (with the next retry
+  // scheduled) otherwise. Never "ready" with clips unwritten.
+  function settle(rec, left, error) {
+    return (left ? Promise.resolve(left) : heldOf(rec.id)).then(function (rows) {
+      var said = rec.lines.filter(function (l) { return l.text; }).length;
+      if (!rows.length) {
+        return keyDb.delete(rec.id).catch(function () {}).then(function () {
+          delete T.held[rec.id];
+          rec.status = 'done';
+          // The audio check: none of this meeting's clips is left in the meeting page nor held in this app.
+          rec.audio = { deleted: (rec.sessionHeld || 0) === 0, page: rec.sessionHeld || 0, app: 0, at: Date.now() };
+          delete rec.pending; delete rec.captions;
+          return meetDb.put(rec);
+        }).then(function () {
+          T.last = rec; T.audioHeld = countAudio();
+          note('Transcript ready: ' + said + ' lines, ' + rec.shots.length + ' pictures. ' + (rec.audio.deleted ? 'The audio is deleted.' : 'Audio still held: check.'));
+          return rec;
+        });
+      }
+      var pend = rec.pending || {};
+      var tries = (pend.tries || 0) + 1, wait = STT_BACKOFF_MS[Math.min(tries - 1, STT_BACKOFF_MS.length - 1)];
+      rec.status = 'pending';
+      rec.pending = { since: pend.since || Date.now(), tries: tries, next: Date.now() + wait, clips: rows.length, bytes: rows.reduce(function (s, r) { return s + ((r.data && r.data.length) || 0); }, 0), error: error || pend.error || '' };
+      rec.audio = { deleted: false, held: rows.length, page: rec.sessionHeld || 0, app: countAudio(), at: Date.now() };
+      return meetDb.put(rec).then(function () {
+        T.last = rec; T.held[rec.id] = rows.length; T.audioHeld = countAudio();
+        schedule(rec.id, wait);
+        note('Transcript pending: ' + rows.length + ' of ' + (rows.length + said) + ' parts are not written yet' + (error ? ' (' + error + ')' : '') + '. Will retry in ' + Math.round(wait / 1000) + ' s; the audio is kept, encrypted, on this device until then.');
+        return rec;
+      });
+    });
+  }
+  function schedule(id, ms) {
+    clearTimeout(T.timers[id]);
+    T.timers[id] = setTimeout(function () { delete T.timers[id]; writeDown(id); }, ms);
   }
   function finish(job) {
     var shots = job.shots || [];
-    var lines = [];
-    var go = job.clips.length ? transcribeAll(job) : Promise.resolve([]);
-    return go.then(function (l) { lines = l; }).then(function () {
-      // The audio check: no clip left in the meeting page nor in this app.
-      job.clips.forEach(function (c) { c.bytes = null; });
-      job.clips.length = 0;
-      var appHeld = countAudio();
-      var id = 'm' + job.started.toString(36);
-      var rec = {
-        id: id, room: job.room, host: job.host, bot: (job.order && job.order.bot) || '',
-        orderBy: (job.order && job.order.by) || '', started: job.started, ended: Date.now(),
-        speakers: Object.keys(job.seen).map(function (k) { return { id: k, name: job.seen[k].name, lang: job.seen[k].lang }; }),
-        lines: lines, shots: shots.map(function (s, n) { return { id: id + '_s' + n, at: s.at, name: s.name || '', w: s.w, h: s.h, mime: s.mime }; }),
-        audio: { deleted: job.sessionHeld === 0 && appHeld === 0, page: job.sessionHeld || 0, app: appHeld, at: Date.now() },
-        why: job.why || ''
-      };
-      return Promise.all(shots.map(function (s, n) { return shotDb.put({ id: id + '_s' + n, meeting: id, mime: s.mime, bytes: new Uint8Array(s.bytes) }); }))
-        .then(function () { return meetDb.put(rec); }).then(function () {
-          T.last = rec;
-          delete T.active[job.room];
-          paintActive();
-          note('Transcript ready: ' + lines.filter(function (l) { return l.text; }).length + ' lines, ' + shots.length + ' pictures. ' + (rec.audio.deleted ? 'The audio is deleted.' : 'Audio still held: check.'));
-          return rec;
-        });
-    });
+    var id = 'm' + job.started.toString(36);
+    job.clips.sort(function (a, b) { return a.at - b.at; });
+    var rec = {
+      id: id, room: job.room, host: job.host, bot: (job.order && job.order.bot) || '',
+      orderBy: (job.order && job.order.by) || '', started: job.started, ended: Date.now(),
+      speakers: Object.keys(job.seen).map(function (k) { return { id: k, name: job.seen[k].name, lang: job.seen[k].lang }; }),
+      lines: [], shots: shots.map(function (s, n) { return { id: id + '_s' + n, at: s.at, name: s.name || '', w: s.w, h: s.h, mime: s.mime }; }),
+      captions: job.captions || [], prompt: names(job).join(', '), sessionHeld: job.sessionHeld || 0,
+      status: 'pending', pending: { since: Date.now(), tries: 0, clips: job.clips.length, bytes: 0 },
+      audio: { deleted: false, held: job.clips.length, page: job.sessionHeld || 0, app: 0, at: Date.now() },
+      why: job.why || ''
+    };
+    return Promise.all(shots.map(function (s, n) { return shotDb.put({ id: id + '_s' + n, meeting: id, mime: s.mime, bytes: new Uint8Array(s.bytes) }); }))
+      .then(function () { return meetDb.put(rec); })
+      .then(function () { return hold(id, job.clips); })
+      .then(function (bytes) {
+        job.clips.length = 0;
+        delete T.active[job.room];
+        paintActive();
+        rec.pending.bytes = bytes;
+        return meetDb.put(rec);
+      })
+      .then(function () { return bound(id); })
+      .then(function () { return writeDown(id); });
   }
+  // Pick up where a closed tab left off: every pending meeting is tried again shortly after the app opens.
+  meetDb.getAll().then(function (all) {
+    (all || []).forEach(function (r) {
+      if (!r || r.status !== 'pending') return;
+      T.held[r.id] = (r.pending && r.pending.clips) || 0;
+      schedule(r.id, Math.max(RESUME_MS, Math.min(((r.pending && r.pending.next) || 0) - Date.now(), STT_BACKOFF_MS[0])));
+    });
+    T.audioHeld = countAudio();
+    return bound('');
+  }).catch(function () {});
+  T.retry = writeDown;
   gifos.meet.onHostWake(function (w) { record(w); });
   // The meeting's live caption lines, kept only as a stand-in for a clip the speech model could not write.
   gifos.meet.onTranscriptLine(function (ev) {
@@ -234,12 +388,23 @@
     all.forEach(function (rec) {
       var b = document.createElement('button');
       b.type = 'button'; b.className = 'meet hb-item'; b.dataset.id = rec.id;
-      b.textContent = fmtTime(rec.started) + ' · ' + (rec.speakers || []).length + ' speakers · ' + rec.lines.filter(function (l) { return l.text; }).length + ' lines · ' + rec.shots.length + ' pictures';
+      b.textContent = fmtTime(rec.started) + ' · ' + (rec.speakers || []).length + ' speakers · ' + rec.lines.filter(function (l) { return l.text; }).length + ' lines · ' + rec.shots.length + ' pictures' + (rec.status === 'pending' ? ' · ' + pendingText(rec) : '');
       b.onclick = function () { open(rec.id); };
       box.appendChild(b);
+      if (rec.status === 'pending') box.appendChild(retryButton(rec));
     });
   }
   meetDb.subscribe(paintList);
+  function pendingText(rec) {
+    var p = rec.pending || {}, left = p.next ? Math.max(0, Math.round((p.next - Date.now()) / 1000)) : 0;
+    return 'Transcript pending: ' + (p.clips || 0) + ' parts not written yet' + (T.running[rec.id] ? ', writing now' : left ? ', will retry in ' + left + ' s' : ', will retry') + '. The audio is kept, encrypted, until it is written.';
+  }
+  function retryButton(rec) {
+    var r = document.createElement('button');
+    r.type = 'button'; r.className = 'hb-retry'; r.dataset.id = rec.id; r.textContent = 'Retry now';
+    r.onclick = function () { r.disabled = true; writeDown(rec.id); };
+    return r;
+  }
   function shotUrl(s) { return shotDb.get(s.id).then(function (r) { return r ? URL.createObjectURL(new Blob([r.bytes], { type: r.mime || 'image/jpeg' })) : ''; }); }
   function open(id) {
     return meetDb.get(id).then(function (rec) {
@@ -247,8 +412,9 @@
       while (box.firstChild) box.removeChild(box.firstChild);
       var h = document.createElement('h3'); h.textContent = fmtTime(rec.started); box.appendChild(h);
       var meta = document.createElement('p'); meta.className = 'muted';
-      meta.textContent = 'Recorded on ' + (rec.orderBy || 'the host') + "'s order. Speakers: " + (rec.speakers || []).map(function (s) { return s.name + (s.lang ? ' (' + s.lang + ')' : ''); }).join(', ') + '. ' + (rec.audio && rec.audio.deleted ? 'Audio deleted.' : 'Audio not confirmed deleted.');
+      meta.textContent = 'Recorded on ' + (rec.orderBy || 'the host') + "'s order. Speakers: " + (rec.speakers || []).map(function (s) { return s.name + (s.lang ? ' (' + s.lang + ')' : ''); }).join(', ') + '. ' + (rec.status === 'pending' ? pendingText(rec) : rec.audio && rec.audio.deleted ? 'Audio deleted.' : 'Audio not confirmed deleted.');
       box.appendChild(meta);
+      if (rec.status === 'pending') { var rp = document.createElement('p'); rp.appendChild(retryButton(rec)); box.appendChild(rp); }
       var row = document.createElement('p');
       var dl = document.createElement('button'); dl.type = 'button'; dl.id = 'hb-download'; dl.textContent = 'Download (.zip)'; dl.onclick = function () { download(rec); };
       var del = document.createElement('button'); del.type = 'button'; del.textContent = 'Delete'; del.onclick = function () { remove(rec).then(function () { while (box.firstChild) box.removeChild(box.firstChild); }); };
@@ -300,7 +466,7 @@
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]; }); }
   function build(rec) {
     var title = 'Meeting ' + fmtTime(rec.started);
-    var head = 'Recorded for a transcript on ' + (rec.orderBy || 'the host') + "'s order (shown to everyone in the meeting). The audio was deleted after the transcript was made.";
+    var head = 'Recorded for a transcript on ' + (rec.orderBy || 'the host') + "'s order (shown to everyone in the meeting). " + (rec.status === 'pending' ? 'This transcript is not finished yet: the audio is kept, encrypted, until every part is written, then deleted.' : 'The audio was deleted after the transcript was made.');
     var txt = [title, head, ''], md = ['# ' + title, '', '_' + head + '_', ''], html = ['<!doctype html><meta charset="utf-8"><title>' + esc(title) + '</title><h1>' + esc(title) + '</h1><p><i>' + esc(head) + '</i></p>'];
     var files = [];
     merged(rec).forEach(function (it, n) {

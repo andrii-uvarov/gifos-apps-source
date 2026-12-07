@@ -30,8 +30,8 @@ const tr = fs.readFileSync(path.join(APP, 'transcriber.js'), 'utf8');
 check('setup: "Join and transcribe every meeting I host" with the consent line', /Join and transcribe every meeting I host/.test(html) && /responsible for getting consent to record where the law requires it/.test(html));
 check('the transcriber reaches no network and loads after the app', !/\bfetch\s*\(/.test(tr) && !/WebSocket/.test(tr) && html.indexOf('transcriber.js') > html.indexOf('app.js'));
 check('the host bot joins as a guest bot seat and records only on the host order with its token', /\{ bot: true, guest: true \}/.test(tr) && /o\.on && o\.tok === job\.tok/.test(tr));
-check('each clip is written in its speaker language with the names as prompt, and a failed clip is tried again', /language: c\.lang \|\| 'auto', prompt: prompt/.test(tr) && /pass\(again, 1\)/.test(tr));
-check('the audio is dropped and checked (page and app)', /audio: \{ deleted: job\.sessionHeld === 0 && appHeld === 0/.test(tr));
+check('each clip is written in its speaker language with the names as prompt', /language: r\.lang \|\| 'auto', prompt: prompt/.test(tr));
+check('a clip\'s audio is dropped only after its line is saved', /meetDb\.put\(rec\)\.then\(function \(\) \{ return dropHeld\(id, \[r\]\)/.test(tr));
 check('Speech to text is a declared AI role', manifest.capabilities.ai.indexOf('stt') >= 0);
 check('the download is transcript.txt/.md/.html and shots/ in one zip', /'transcript\.txt'/.test(tr) && /'transcript\.md'/.test(tr) && /'transcript\.html'/.test(tr) && /'shots\/'/.test(tr));
 check('launch key start for headless runs', !!(manifest.launch && manifest.launch.start));
@@ -496,6 +496,110 @@ function runningBot(opts) {
 }
 // stage.js: the playlist on a stub host. Files go by reference; the list moves only on a real end, resumes the same film
 // at its second after a page reload, skips an unplayable file, stops with a person's Stop.
+// The audio is kept until the transcript is written. A hosted meeting's clips go through the real transcriber with
+// a stand-in GifOS: while the speech model cannot be downloaded every write-down fails, and the meeting must stay
+// pending with its audio held (encrypted), never "ready" with empty lines; a restarted app picks it up; once the model
+// arrives the retry writes every clip, and only then is the audio gone. A clip that never gives words stands in from
+// the captions after its own tries, and its audio goes too.
+function keepCase() {
+  const MODEL_DOWN = 'The base model (encoder) is not on this device yet and could not be downloaded. Check the connection, then try again — it downloads once and stays.';
+  const stores = {};   // collection -> Map: survives a "restart" (a second transcriber on the same device)
+  const timers = [];
+  function makeBox(ai) {
+    const fake = () => {
+      const e = { textContent: '', value: '', checked: false, disabled: false, dataset: {}, style: {}, children: [], firstChild: null, className: '', type: '', id: '', alt: '', src: '', innerText: '' };
+      e.addEventListener = () => {};
+      e.appendChild = (c) => { e.children.push(c); e.firstChild = e.children[0]; return c; };
+      e.removeChild = (c) => { e.children.splice(e.children.indexOf(c), 1); e.firstChild = e.children[0] || null; return c; };
+      return e;
+    };
+    const els = {};
+    const db = (name) => {
+      const m = stores[name] = stores[name] || new Map();
+      const subs = [];
+      const fire = () => subs.forEach((f) => f(Array.from(m.values()).map((v) => structuredClone(v))));
+      return {
+        put: (v) => { m.set(v.id, structuredClone(v)); fire(); return Promise.resolve(v); },
+        get: (id) => Promise.resolve(m.has(id) ? structuredClone(m.get(id)) : null),
+        getAll: () => Promise.resolve(Array.from(m.values()).map((v) => structuredClone(v))),
+        delete: (id) => { m.delete(id); fire(); return Promise.resolve(true); },
+        subscribe: (f) => { subs.push(f); fire(); return () => {}; },
+      };
+    };
+    const enc = new TextEncoder();
+    const clips = ['Ada', 'Bob', 'Ada', 'Diego', 'Bob'].map((n, i) => ({ id: 'k_' + n, name: n, lang: n === 'Diego' ? 'es' : 'en', at: 1000 + i * 5000, end: 3000 + i * 5000, mime: 'audio/webm', bytes: enc.encode('SPEECH-' + n + '-' + i).buffer }));
+    let orders = 0, pulled = false;
+    const meet = {
+      hostBot: () => Promise.resolve({ on: true, name: 'Meeting Bot' }),
+      onHostWake: () => {}, onTranscriptLine: () => {},
+      join: () => Promise.resolve({ meetingId: 's1' }),
+      transcribe: () => Promise.resolve(), speakers: () => Promise.resolve(), leave: () => Promise.resolve(),
+      shots: () => Promise.resolve({ shots: [] }),
+      hostOrder: () => Promise.resolve(++orders <= 2 ? { on: true, tok: 't1', by: 'Hana', bot: 'Meeting Bot', hostHere: true, people: 3 } : { on: false }),
+      speakerClips: () => Promise.resolve(pulled ? { clips: [], held: 0 } : (pulled = true, { clips: clips, held: 0 })),
+    };
+    const box = {
+      console, Math, Object, Array, JSON, Date, String, Number, Boolean, Error, RegExp, Promise, Uint8Array, ArrayBuffer, TextEncoder, TextDecoder, Blob, crypto,
+      setTimeout: (f, ms) => { const t = setTimeout(f, ms); timers.push(t); return t; }, clearTimeout,
+      URL: { createObjectURL: () => 'blob:x' },
+      document: { getElementById: (id) => (els[id] = els[id] || fake()), createElement: fake, createTextNode: (t) => ({ textContent: t }), querySelectorAll: () => [] },
+      gifos: { db, meet, ai: { stt: ai }, file: { save: () => Promise.resolve() } },
+    };
+    box.window = box; box.globalThis = box;
+    vm.createContext(box);
+    vm.runInContext(fs.readFileSync(path.join(APP, 'transcriber.js'), 'utf8'), box, { filename: 'transcriber.js' });
+    return box;
+  }
+  const until = async (f, ms) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { const v = f(); if (v) return v; await new Promise((r) => setTimeout(r, 100)); } return null; };
+  const plainIn = (rows) => rows.some((r) => Buffer.from(r.data).toString('latin1').indexOf('SPEECH-') >= 0);
+  const said = (rec) => rec.lines.filter((l) => l.text);
+  return (async () => {
+    // 1. The model host refuses (a 429 with no CORS header): every write-down fails.
+    let down = true, sttCalls = 0;
+    const stt = (req) => { sttCalls++; if (down) return Promise.reject(new Error(MODEL_DOWN)); return Promise.resolve({ text: 'Heard ' + new TextDecoder().decode(req.bytes), language: req.language === 'auto' ? 'en' : req.language, raw: { silent: false } }); };
+    const A = makeBox(stt);
+    const T = A.MeetingTranscriber;
+    T.record({ link: 'https://gifos.app/run.html#room=r1', room: 'r1', tok: 't1', host: 'Hana' });
+    const pend = await until(() => T.last, 20000);
+    check('with the model unreachable the meeting is PENDING, not "ready" with empty lines', !!pend && pend.status === 'pending' && said(pend).length === 0, JSON.stringify(pend && { status: pend.status, audio: pend.audio, lines: pend.lines.length }));
+    if (!pend) return;
+    const id = pend.id;
+    const held = () => Array.from((stores.held || new Map()).values()).filter((r) => r.meeting === id);
+    check('the audio is NOT deleted: all 5 clips are held on this device', pend.audio && pend.audio.deleted === false && pend.audio.held === 5 && held().length === 5, JSON.stringify(pend.audio) + ' held ' + held().length);
+    check('the held audio is encrypted (no clip bytes in the clear) with a key of its own', held().length && !plainIn(held()) && stores.heldkeys && stores.heldkeys.has(id));
+    check('a failing model is not hammered (at most 2 tries per attempt, not one per clip)', sttCalls <= 2, 'stt calls ' + sttCalls);
+    check('a retry is scheduled, and the host is told "Transcript pending ... will retry"', !!T.timers[id] && pend.pending && pend.pending.next > Date.now() && /Transcript pending/.test(T.log[T.log.length - 1].text) && /will retry/i.test(T.log[T.log.length - 1].text), T.log[T.log.length - 1].text);
+    // 2. A restarted app (same device) picks the pending meeting up.
+    const B = makeBox(stt);
+    const resumed = await until(() => B.MeetingTranscriber.timers[id], 3000);
+    check('after a restart the app schedules the pending meeting again', !!resumed);
+    Object.keys(B.MeetingTranscriber.timers).forEach((k) => clearTimeout(B.MeetingTranscriber.timers[k]));
+    // 3. A second failing retry backs off further.
+    const before = pend.pending.next - Date.now();
+    const p2 = await T.retry(id);
+    check('a failed retry keeps the audio and waits longer', p2 && p2.status === 'pending' && held().length === 5 && p2.pending.tries === 2 && (p2.pending.next - Date.now()) > before, JSON.stringify(p2 && p2.pending));
+    // 4. The model arrives: the retry writes every clip; only then is the audio gone.
+    down = false;
+    const done = await T.retry(id);
+    check('once the model is here the retry writes every clip (5 lines, none empty)', done && done.status === 'done' && said(done).length === 5 && done.lines.every((l) => l.text && !l.error), JSON.stringify(done && done.lines));
+    check('then the audio is deleted and checked: no held clip, no key, nothing in the app', done && done.audio.deleted === true && done.audio.app === 0 && held().length === 0 && !stores.heldkeys.has(id) && T.audioHeld === 0, JSON.stringify(done && done.audio));
+    check('the host sees "Transcript ready"', /Transcript ready: 5 lines/.test(T.log[T.log.length - 1].text), T.log[T.log.length - 1].text);
+    check('a finished meeting has no retry left', !T.timers[id]);
+    // 5. One clip that never gives words: its own tries, then the captions stand in and its audio goes.
+    stores.meetings.clear();
+    const C = makeBox((req) => { const t = new TextDecoder().decode(req.bytes); return Promise.resolve(/Diego/.test(t) ? { text: '', raw: { silent: false } } : { text: 'Heard ' + t, language: 'en', raw: {} }); });
+    const TC = C.MeetingTranscriber;
+    TC.record({ link: 'https://gifos.app/run.html#room=r2', room: 'r2', tok: 't1', host: 'Hana' });
+    let c = await until(() => TC.last, 20000);
+    check('a clip with speech but no words stays held while the rest is written', c && c.status === 'pending' && said(c).length === 4 && c.pending.clips === 1, JSON.stringify(c && c.pending));
+    for (let i = 0; i < 4 && c && c.status === 'pending'; i++) c = await TC.retry(c.id);
+    const heldC = Array.from(stores.held.values()).filter((r) => c && r.meeting === c.id);
+    check('after its own tries it stands in from the captions, and all audio is deleted', c && c.status === 'done' && said(c).length === 4 && c.lines.some((l) => l.by === 'Diego' && l.error) && c.audio.deleted === true && heldC.length === 0, JSON.stringify(c && { status: c.status, audio: c.audio, lines: c.lines.length }));
+    Object.keys(TC.timers).concat(Object.keys(T.timers)).forEach((k) => { clearTimeout(TC.timers[k]); clearTimeout(T.timers[k]); });
+    timers.forEach((t) => clearTimeout(t));
+  })();
+}
+
 function stageCase() {
   const src = fs.readFileSync(path.join(APP, 'stage.js'), 'utf8');
   check('stage.js reaches no network and loads after the app', !/\bfetch\s*\(/.test(src) && !/WebSocket/.test(src) && html.indexOf('stage.js') > html.indexOf('app.js'));
@@ -625,7 +729,7 @@ P.derive('harbor-maple', suggestion.password).then(function (a) {
       check('KDF room is stable and 32 hex chars', a.room === b.room && /^[a-f0-9]{32}$/.test(a.room), a.room);
       check('KDF password is stable and not the room', a.password === b.password && a.password !== a.room && /^[a-f0-9]{32}$/.test(a.password));
       check('a different password derives a different room', c.room !== a.room);
-      return voiceUnits().then(appCase).then(stepDownCase).then(joinFailCase).then(stageCase).then(function () {
+      return voiceUnits().then(appCase).then(stepDownCase).then(joinFailCase).then(stageCase).then(keepCase).then(function () {
         console.log(failures ? ('\n' + failures + ' FAILURE(S)') : '\nALL PASS');
         process.exit(failures ? 1 : 0);
       });
