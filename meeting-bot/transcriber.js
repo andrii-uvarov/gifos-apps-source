@@ -29,25 +29,40 @@
     var s = el('hb-status'); if (s) s.textContent = text;
   }
 
-  // SETUP. The OS keeps the switch (it wakes the app); the app keeps the bot's name.
+  // SETUP. The OS keeps the switch and where the bot runs (it wakes the app here, or summons the hosted bot); the app
+  // keeps the bot's name. Hosted is offered only when this device holds a hosted bot plan or pass (the OS answers
+  // hosted: true) on a GifOS that can fetch hosted results; a device already set to Hosted still sees its choice.
+  var canHost = typeof gifos.meet.hostedResults === 'function' && typeof gifos.meet.hostedDone === 'function';
+  var hostHeld = false;   // the OS's last answer: a hosted bot plan or pass is held here
+  function whereNow() { return el('hb-where-hosted').checked ? 'hosted' : 'local'; }
   function paintSetup(r) {
     el('hb-on').checked = !!(r && r.on);
     if (r && r.name) el('hb-name').value = r.name;
+    if (r && typeof r.hosted === 'boolean') hostHeld = r.hosted;
+    var hosted = !!(r && r.where === 'hosted');
+    el('hb-where-hosted-row').hidden = !(canHost && (hostHeld || hosted));
+    el('hb-where-hosted').checked = hosted; el('hb-where-local').checked = !hosted;
+    el('hb-hosted-note').hidden = !hosted;
+    el('hb-look').hidden = !(hosted && canHost);
   }
   function saveSetup() {
     var on = el('hb-on').checked;
     var name = (el('hb-name').value || '').trim() || 'Meeting Bot';
-    return gifos.meet.hostBot({ on: on, name: name }).then(function (r) {
+    var where = whereNow();
+    return gifos.meet.hostBot({ on: on, name: name, where: where }).then(function (r) {
       paintSetup(r);
       setupDb.put({ id: 'setup', name: name }).catch(function () {});
-      note(r.on ? name + ' joins and transcribes every meeting you host on this device.' : 'Off: meetings you host are not transcribed.');
+      note(!r.on ? 'Off: meetings you host are not transcribed.' : r.where === 'hosted' ? name + ' joins every meeting you host from a GifOS server and transcribes it.' : name + ' joins and transcribes every meeting you host on this device.');
       return r;
     }, function (e) { el('hb-on').checked = false; note(String(e && e.message || e)); });
   }
   el('hb-on').addEventListener('change', saveSetup);
   el('hb-name').addEventListener('change', function () { if (el('hb-on').checked) saveSetup(); });
+  el('hb-where-local').addEventListener('change', function () { paintSetup({ on: el('hb-on').checked, where: 'local' }); if (el('hb-on').checked) saveSetup(); });
+  el('hb-where-hosted').addEventListener('change', function () { paintSetup({ on: el('hb-on').checked, where: 'hosted' }); if (el('hb-on').checked) saveSetup(); });
+  el('hb-look').addEventListener('click', function () { lookHosted(true); });
   setupDb.get('setup').then(function (row) { if (row && row.name) el('hb-name').value = row.name; }).catch(function () {});
-  gifos.meet.hostBot().then(paintSetup).catch(function () {});
+  gifos.meet.hostBot().then(function (r) { paintSetup(r); if (r && r.where === 'hosted' && canHost) lookHosted(false); }).catch(function () {});
 
   // ONE HOSTED MEETING.
   function wait(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
@@ -66,7 +81,8 @@
       if (cur.tok === w.tok) { cur.password = w.password || ''; if (w.claim) cur.claim = w.claim; cur.wakes = (cur.wakes || 0) + 1; }
       return;
     }
-    var job = T.active[room] = { room: room, tok: w.tok, link: w.link, password: w.password || '', claim: w.claim || '', host: w.host || '', started: Date.now(), clips: [], captions: [], id: '', seen: {}, phase: 'joining', wakes: 1 };
+    // hosted: this bot runs on a pool box (the hosted bot add-on): it stays while the order stands, after the host leaves.
+    var job = T.active[room] = { room: room, tok: w.tok, link: w.link, password: w.password || '', claim: w.claim || '', host: w.host || '', started: Date.now(), clips: [], captions: [], id: '', seen: {}, phase: 'joining', wakes: 1, hosted: w.hosted === true };
     note('Joining ' + (w.host ? w.host + "'s" : 'your') + ' meeting to transcribe it.');
     return joinFor(job).then(function (sess) {
       job.id = sess.meetingId;
@@ -137,7 +153,7 @@
         if (!o || !o.on || o.tok !== job.tok) { job.why = 'The host stopped the recording.'; return end(job); }
         hostGoneAt = o.hostHere ? 0 : (hostGoneAt || now);
         emptyAt = o.people > 0 ? 0 : (emptyAt || now);
-        if (hostGoneAt && now - hostGoneAt > HOST_GONE_MS) { job.why = 'The host left.'; return end(job); }
+        if (hostGoneAt && !job.hosted && now - hostGoneAt > HOST_GONE_MS) { job.why = 'The host left.'; return end(job); }
         if (emptyAt && now - emptyAt > EMPTY_MS) { job.why = 'Everyone left.'; return end(job); }
         paintActive();
         return loop();
@@ -504,7 +520,7 @@
     var title = 'Meeting ' + fmtTime(rec.started);
     var head = 'Recorded for a transcript on ' + (rec.orderBy || 'the host') + "'s order (shown to everyone in the meeting). " + (rec.status === 'pending' ? 'This transcript is not finished yet: the audio is kept, encrypted, until every part is written, then deleted.' : 'The audio was deleted after the transcript was made.');
     var txt = [title, head, ''], md = ['# ' + title, '', '_' + head + '_', ''], html = ['<!doctype html><meta charset="utf-8"><title>' + esc(title) + '</title><h1>' + esc(title) + '</h1><p><i>' + esc(head) + '</i></p>'];
-    var files = [];
+    var files = [], shotFiles = {};
     merged(rec).forEach(function (it, n) {
       var t = clock(it.at, rec.started);
       if (it.kind === 'line') {
@@ -515,6 +531,7 @@
       } else {
         var file = 'shots/' + ('00' + n).slice(-3) + '-' + t.replace(':', 'm') + 's.jpg';
         files.push({ id: it.s.id, name: file });
+        shotFiles[it.s.id] = file;
         var cap = (it.s.name ? it.s.name + "'s screen" : 'Shared screen');
         txt.push('[' + t + '] (' + cap + ': ' + file + ')');
         md.push('![' + cap + ' at ' + t + '](' + file + ')', '');
@@ -522,11 +539,76 @@
       }
     });
     return Promise.all(files.map(function (f) { return shotDb.get(f.id).then(function (r) { return { name: f.name, data: r ? new Uint8Array(r.bytes) : new Uint8Array(0) }; }); })).then(function (shots) {
-      return zip([{ name: 'transcript.txt', data: txt.join('\n') + '\n' }, { name: 'transcript.md', data: md.join('\n') + '\n' }, { name: 'transcript.html', data: html.join('\n') + '\n' }].concat(shots));
+      // transcript.json: the record itself (lines, speakers, pictures and where each picture is in this zip), so another
+      // copy of this app (a hosted bot's result) files it exactly as a meeting kept here.
+      var record = JSON.stringify(Object.assign({}, rec, { v: 1, shotFiles: shotFiles }));
+      return zip([{ name: 'transcript.txt', data: txt.join('\n') + '\n' }, { name: 'transcript.md', data: md.join('\n') + '\n' }, { name: 'transcript.html', data: html.join('\n') + '\n' }, { name: 'transcript.json', data: record }].concat(shots));
     });
   }
   function download(rec) {
     return build(rec).then(function (blob) { return gifos.file.save('transcript-' + new Date(rec.started).toISOString().slice(0, 16).replace(/[:T]/g, '-') + '.zip', 'application/zip', blob); });
   }
-  T.open = open; T.build = build; T.record = record; T.list = function () { return meetDb.getAll(); };
+  // HOSTED RESULTS: the hosted bot's transcript zips, fetched by GifOS (opened and checked there, still kept on the
+  // server), filed here exactly as a meeting kept on this device, then deleted on the server. lookHosted(all): all asks
+  // every hosted bot server (Look for results); otherwise the ones this device used and the usual one.
+  function unzip(bytes) {
+    var u = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes), dv = new DataView(u.buffer, u.byteOffset, u.byteLength);
+    var at = -1;
+    for (var i = u.length - 22; i >= 0 && i >= u.length - 65557; i--) if (dv.getUint32(i, true) === 0x06054b50) { at = i; break; }
+    if (at < 0) return Promise.reject(new Error('Not a transcript file.'));
+    var n = dv.getUint16(at + 10, true), p = dv.getUint32(at + 16, true), out = {}, jobs = [], dec = new TextDecoder();
+    for (var k = 0; k < n; k++) {
+      if (p + 46 > u.length || dv.getUint32(p, true) !== 0x02014b50) return Promise.reject(new Error('Not a transcript file.'));
+      var method = dv.getUint16(p + 10, true), csize = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), off = dv.getUint32(p + 42, true);
+      var name = dec.decode(u.subarray(p + 46, p + 46 + nl));
+      var start = off + 30 + dv.getUint16(off + 26, true) + dv.getUint16(off + 28, true);
+      var data = u.slice(start, start + csize);
+      jobs.push((function (name, method, data) {
+        if (method === 0) { out[name] = data; return Promise.resolve(); }
+        if (method === 8 && typeof DecompressionStream === 'function') return new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer().then(function (b) { out[name] = new Uint8Array(b); });
+        return Promise.resolve();
+      })(name, method, data));
+      p += 46 + nl + xl + cl;
+    }
+    return Promise.all(jobs).then(function () { return out; });
+  }
+  function fileHosted(item) {
+    return unzip(item.bytes).then(function (files) {
+      var raw = files['transcript.json'];
+      if (!raw) throw new Error('This result has no transcript in it.');
+      var rec = JSON.parse(new TextDecoder().decode(raw));
+      var job = files['job.json'] ? JSON.parse(new TextDecoder().decode(files['job.json'])) : {};
+      var id = 'h' + String(item.job || job.job || Date.now().toString(36)).replace(/[^A-Za-z0-9_-]/g, '');
+      var shotFiles = rec.shotFiles || {};
+      var shots = (rec.shots || []).map(function (s, n) { return { from: s.id, s: { id: id + '_s' + n, at: s.at, name: s.name || '', w: s.w, h: s.h, mime: s.mime } }; });
+      var out = {
+        id: id, room: rec.room || job.room || '', host: rec.host || job.host || '', bot: rec.bot || job.botName || '', orderBy: rec.orderBy || '',
+        started: +rec.started || +job.started || Date.now(), ended: +rec.ended || +job.ended || Date.now(),
+        speakers: Array.isArray(rec.speakers) ? rec.speakers : [], lines: Array.isArray(rec.lines) ? rec.lines : [],
+        shots: shots.map(function (x) { return x.s; }), audio: rec.audio || { deleted: true },
+        why: rec.why || (job.stopped ? 'Stopped: ' + job.stopped + '.' : ''), hosted: { box: item.box, job: item.job, stopped: job.stopped || '', gaps: job.gaps || [] }
+      };
+      return Promise.all(shots.map(function (x) {
+        var b = files[shotFiles[x.from]];
+        return b ? shotDb.put({ id: x.s.id, meeting: id, mime: x.s.mime || 'image/jpeg', bytes: b }) : null;
+      })).then(function () { return meetDb.put(out); }).then(function () { return out; });
+    });
+  }
+  var looking = null;
+  function lookHosted(all) {
+    if (looking) return looking;
+    if (all) note('Looking for hosted results\u2026');
+    looking = gifos.meet.hostedResults({ all: !!all }).then(function (items) {
+      var n = 0;
+      return (items || []).reduce(function (p, it) {
+        return p.then(function () { return fileHosted(it); }).then(function () { n++; return gifos.meet.hostedDone(it).catch(function () {}); }, function (e) { note('A hosted result could not be filed: ' + String(e && e.message || e)); });
+      }, Promise.resolve()).then(function () {
+        if (n) note(n === 1 ? 'One hosted transcript arrived.' : n + ' hosted transcripts arrived.');
+        else if (all) note('No new hosted results.');
+        return n;
+      });
+    }, function (e) { if (all) note('Could not look for hosted results: ' + String(e && e.message || e)); return 0; }).then(function (n) { looking = null; return n; });
+    return looking;
+  }
+  T.open = open; T.build = build; T.record = record; T.list = function () { return meetDb.getAll(); }; T.unzip = unzip; T.fileHosted = fileHosted; T.lookHosted = lookHosted;
 })();
