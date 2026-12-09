@@ -1,0 +1,12 @@
+# Build output. The store packs the GIF from this directory; it is not committed.
+dist/
+node_modules/
+
+# Customer data must never be committed.
+data/
+exports/
+*.zip
+nano-crm-backup-*.json
+nano-crm-WITH-DATA-*.html
+nano-crm-*-20*.csv
+nano-crm-fake-large.json

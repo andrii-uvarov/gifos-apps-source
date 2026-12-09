@@ -1,0 +1,31 @@
+{
+  "gifos": "1.0",
+  "appId": "crm",
+  "name": "CRM",
+  "shortName": "CRM",
+  "version": "1.0.0",
+  "minBuild": 947,
+  "description": "A private CRM for any company. Accounts, contacts, deals, tasks and reports stay on this device, inside the app.",
+  "entry": "index.html",
+  "help": "help.md",
+  "accent": [31, 95, 63],
+  "capabilities": {
+    "db": true,
+    "multiplayer": false
+  },
+  "data": {
+    "nano-crm__accounts": { "visibility": "private" },
+    "nano-crm__contacts": { "visibility": "private" },
+    "nano-crm__deals": { "visibility": "private" },
+    "nano-crm__tasks": { "visibility": "private" },
+    "nano-crm__notes": { "visibility": "private" },
+    "nano-crm__trials": { "visibility": "private" },
+    "nano-crm__products": { "visibility": "private" },
+    "nano-crm__settings": { "visibility": "private" },
+    "nano-crm__imports": { "visibility": "private" },
+    "nano-crm__config": { "visibility": "private" },
+    "crm-workspaces__workspaces": { "visibility": "private" },
+    "crm-workspaces__meta": { "visibility": "private" },
+    "__collections": { "visibility": "private" }
+  }
+}

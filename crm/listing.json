@@ -1,0 +1,24 @@
+{
+  "tagline": "A private CRM that stays on your device.",
+  "description": "Keep accounts, contacts, deals and tasks for one company or several. Pick a template (blank, agriculture, real estate, services or distribution), rename the records, add fields, and work offline.\n\nNothing is uploaded. There is no account and no network. The data is saved inside this app on this device. Download a JSON backup when you want a copy you can restore.\n\nThe agriculture template is the original Nano CRM setup: products Boreal and Auranova, field trials, and a Trial/Samples stage. Other templates start generic. Sample names in those templates are not real customers.",
+  "author": {
+    "name": "Andrii Uvarov"
+  },
+  "releaseDate": "2026-12-09",
+  "categories": [
+    "Productivity",
+    "Business"
+  ],
+  "tags": [
+    "crm",
+    "sales",
+    "contacts",
+    "pipeline",
+    "offline",
+    "business"
+  ],
+  "license": "MIT",
+  "homepage": "https://github.com/nwcnwc/gifos-apps-source/tree/main/crm",
+  "cover": "screenshot.png",
+  "screenshots": []
+}

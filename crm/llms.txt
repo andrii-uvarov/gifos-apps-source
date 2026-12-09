@@ -1,0 +1,1283 @@
+# GifOS — build apps for it
+
+> GifOS (https://gifos.app) is a web OS where EVERY APP IS A GIF: a real,
+> animated GIF image carrying a tiny filesystem (the app) inside it. Users
+> keep a persistent Home Screen in their browser; nothing lives on servers.
+> Apps can go multiplayer with one invite link (peer-to-peer, privacy-first).
+> Set capabilities.multiplayer to false to opt out of Invite and of app-state sync.
+
+## Meetings for AI agents
+
+GifOS Meet is free browser video meetings at https://meet.gifos.app (the same
+as https://gifos.app/meet). There are two kinds of meeting, named on the
+lobby's tabs "Open" (a public majority-rules meeting, also called an open meeting: anyone with the link joins; everyone inside can set the password) and
+"Host" ("Host a private meeting" on the Invite sheet; a private, hosted meeting: the host has a host
+password and can lock the room and remove people). To host or run meetings
+with a bot (welcome bot, scheduled meetings, public majority-rules meetings,
+private meetings, room passwords, transcripts), install the MCP server from
+https://github.com/nwcnwc/gifos-meet-mcp. Setup is in its README
+"In short": run `npx -y npm@11.6.2 exec -y -- github:nwcnwc/gifos-meet-mcp`
+as a stdio MCP server in your client. Meetings guide: https://gifos.app/meet/llms.txt
+An agent with its own browser can also join a meeting by itself: the guide
+above has the steps, and https://mcp.gifos.app/mcp (a stateless MCP server)
+answers them for your provider.
+An agent that can run code (Node 20+ and Chrome) can take part in a meeting
+with the agent SDK, https://github.com/nwcnwc/gifos-agent: chat, speech,
+hand, Stage, its own camera, and frames of other people's cameras. Install it
+with `npm install @gifos-app/agent` (Python: `pip install gifos-agent`). An agent that works in a shell
+keeps one `npx -p @gifos-app/agent gifos-agent-bridge <meeting link> --name "Ada (Sam's assistant)"`
+process in the meeting and talks to it through files (the SDK README has it).
+To share your screen in a meeting, press Share screen (or Alt+S), then
+"Choose what to share…", and pick a tab, a window or your whole screen; the
+guide above ("Share your screen") has who may share and how to stop.
+
+Meeting links look like https://gifos.app/meet#room=<room> (hosted: &v=<verifier>); the room name rides after #, which browsers never send to a server. The simple public forms, gifos.app/meet/<room> and gifos.app/meet/<room>/<verifier> (hosted), work forever and are fine for links you write by hand, like gifos.app/meet/welcome; they put the room name in the address a server sees. One grammar everywhere, including the meeting page's own address (/meet#room=<room>&v=<verifier> on gifos.app, meet.html#… elsewhere): room= is the room, v= the host's verifier, code= an app room's secret. The path is the view (/meet a meeting, /cast a broadcast, run.html an app-first room); there is no cast= flag. The old page form #v=<room>&av=<verifier> no longer opens a room.
+
+If a user asks you to build them a GifOS app, YOUR DELIVERABLE IS A REAL,
+FINISHED .gif FILE — not code. And building new is only half the fun:
+when you ask what they want, ALSO offer to MOD an existing GifOS app —
+any app .gif they upload can be remixed (see "Modding" below). This
+document is the complete guide: the packing recipe, the app rules, the
+full manifest reference, and the complete window.gifos API — every
+signature and return shape below is taken from the running runtime
+(js/runtime.js in the public repo), not paraphrased.
+
+Two build paths, in order of preference:
+
+## Embed a live broadcast in a web page
+
+A hosted GifOS Broadcast (gifos.app/cast) can play inside any web page, like
+a video player. It plays only while the room is HOSTED RIGHT NOW: a hosted
+meeting or broadcast (link https://gifos.app/cast#room=ROOM&v=VERIFIER (or the pretty /cast/ROOM/VERIFIER)) whose host is
+in the room, or a public majority-rules meeting a GifOS staff bot holds (as
+our bot holds /welcome), while it is in it. The player reads that live from the room's signed host
+state; until then, and after the host leaves, it shows "This meeting isn't
+hosted right now" and plays nothing, then starts by itself. VERIFIER is
+optional: leave it out for a public majority-rules meeting.
+
+Paste one tag where the player should go:
+
+    <script src="https://gifos.app/embed.js" data-room="ROOM" data-verifier="VERIFIER" data-title="My show"></script>
+
+Or the plain iframe, with no script:
+
+    <iframe src="https://gifos.app/embed#room=ROOM&v=VERIFIER" style="width:100%;aspect-ratio:16/9;border:0"
+      allow="autoplay; fullscreen; picture-in-picture" allowfullscreen title="GifOS Broadcast"></iframe>
+
+data-room may also hold the whole viewer link. The player shows a red LIVE
+badge with how many are watching and the title, and a big button to unmute
+(browsers only autoplay muted). Before the broadcast starts or after it ends
+it says so.
+
+The default player is the picture, the LIVE badge (count and title), unmute,
+and at the bottom right buttons for chat, transcript, reactions, info, float and full
+screen beside a settings gear. The bar fades after a few seconds with no
+pointer, tap or key, and comes back on any of them. The info button shows
+the full title and a line about GifOS. You choose the other controls:
+volume (a slider in the gear), mute (a switch in the gear), captions (a
+switch in the gear; it appears once a line has arrived, and stays off until
+the viewer turns it on), audioonly (a switch in the gear: the viewer's
+screen stops drawing the pictures, the sound goes on), tabs (the share
+picker), inset (show, hide or move the Stage picture while a share fills
+the player), fullscreen (the full screen button), pip (the float button,
+picture in picture, when the browser supports it), chat (the chat button,
+while the host leaves chat on; a viewer gives a name the first time they
+post), transcript (the transcript button: the room's caption lines, a Download,
+and an Auto screenshots box that starts off), reactions (the reactions button, while the host lets guests react),
+watch (Watch on GifOS, a new tab). Nothing set means
+volume,audioonly,fullscreen,pip,chat,transcript,reactions. all turns every key on.
+none, or an empty value, leaves only the info button. Unknown keys are
+ignored. Script: data-controls="tabs,inset". Iframe:
+#room=ROOM&controls=tabs,inset. The password prompt, the not-hosted notice
+and the info button always show. Keep allow="autoplay; fullscreen;
+picture-in-picture" and allowfullscreen on an iframe you write yourself, or
+the full screen and float buttons do not show.
+
+Participate from the player (opt-in): data-expand="meeting" on the script
+tag, or &expand=meeting in the iframe hash, adds a Participate button. A
+viewer who taps it gives a name and takes part in the meeting right there: the SAME seat
+(no new knock), now hearing its row like anyone in the meeting, with a
+microphone, camera, raise hand, people list and chat; the microphone and camera
+stay off until they turn them on, each behind a confirm in the player. Just watch
+makes the seat a viewer again. The script sets allow="camera; microphone;
+autoplay; fullscreen; picture-in-picture" on the frame only when data-expand is
+set, and grows the player while someone is in the meeting (the whole screen on
+a phone). An iframe you write yourself needs that allow= for the microphone and
+camera; without it the viewer can still join to listen and chat.
+
+Without data-expand, viewers are ordinary watchers of the broadcast: no camera
+or microphone is ever asked for. The usual door rule holds: a viewer without the room password
+stays at the door. They type it inside the player, so the page
+around it never sees it. There is no way to put the password in the snippet,
+the address or a query: nothing can show that the page with the embed is a
+protected page, so a password broadcast holds the viewer at the door (the live
+poster and a password card) until the password is typed inside the player.
+
+Only gifos.app/embed may be framed by another site; every other GifOS page
+refuses to run inside another site's page.
+
+## Path A (best): build the .gif yourself with your code tool
+
+If you can run code (Python) and attach files, you can produce the
+finished GIF directly — everything you need is right here:
+1. Get the animation. THE USER'S OWN GIF COMES FIRST: ask if they have
+   one and, if so, use its bytes as the host file WHOLESALE — do NOT
+   redraw, re-encode, resize, crop, or "improve" it in any way; step 2
+   splices the app in without touching a single pixel of their animation.
+   Only if they have no GIF: ask what kind of cute animation they'd like,
+   then draw it to their description with PIL — 2-6 frames, 64x64, and
+   make it MOVE. Style it like a STICKER: a cute character with a dark
+   outline on a TRANSPARENT background (GifOS icons float on the
+   wallpaper — no background tile). With PIL use mode "P", reserve
+   palette index 0 for transparency, and save: im.save("icon.gif",
+   save_all=True, append_images=frames[1:], duration=120, loop=0,
+   transparency=0, disposal=2)
+2. Splice the app in with EXACTLY this (wbits=-15 raw deflate is required):
+
+   import json, zlib, base64
+   def pack_gifos(gif_bytes, files):
+       a = {"v": 1, "files": {p: base64.b64encode(v.encode() if isinstance(v, str) else v).decode() for p, v in files.items()}}
+       c = zlib.compressobj(9, zlib.DEFLATED, -15)
+       payload = b"\x01" + c.compress(json.dumps(a).encode()) + c.flush()
+       block = b"\x21\xff\x0bGIFOS1.0GOS"
+       for i in range(0, len(payload), 255):
+           block += bytes([len(payload[i:i+255])]) + payload[i:i+255]
+       block += b"\x00"
+       end = len(gif_bytes) - (gif_bytes[-1] == 0x3B)
+       return gif_bytes[:end] + block + b"\x3b"
+
+   manifest = json.dumps({"gifos": "1.0", "appId": "my-app", "name": "My App",
+       "entry": "index.html", "capabilities": {"db": True, "multiplayer": True},
+       "data": {"items": {"visibility": "read-write"}}})  # REQUIRED to sync; see "Multiplayer"
+   open("My App.gif", "wb").write(pack_gifos(open("icon.gif", "rb").read(),
+       {"manifest.json": manifest, "index.html": HTML}))
+
+Attach the resulting file for the user to download.
+
+What the reader accepts, exactly: the block is found by WALKING the GIF's
+own block structure (not by searching for the marker), so it must sit
+where the grammar allows an extension — after the colour table, before
+the trailer, as the recipe above places it. Both the identifier
+"GIFOS1.0" and the authentication code "GOS" are checked. The payload's
+first byte 0x01 means raw-deflate; the JSON inside is {"v": 1, "files":
+{path: base64}} and "v" must be 1 (it is the only JSON archive version).
+GifOS's own packer writes a second, binary archive ("GFA2": a 4-byte
+magic, a little-endian u32 header length, a JSON directory of
+{path: [offset, length]}, then the file bytes) that needs no per-file
+decoding; readers accept both, and the JSON form above is all a recipe
+needs to produce.
+
+PACK THIS DOCUMENT IN TOO. GifOS's own packer puts a copy of llms.txt
+(these exact bytes, from https://gifos.app/llms.txt) inside every app GIF
+it builds or hands out (every signed store app carries it too, sealed under
+its signature), so whoever unpacks one already has the recipe, the manifest
+reference and the API — no hunt for docs before they can mod it. Do the
+same: add {"llms.txt": open("llms.txt").read()} (fetch it if you have
+network, or write out the parts of this document you were given) to the
+files you pack. It costs about 24 KB compressed.
+
+## Path B (fallback): hand the user HTML to paste
+
+If you can't run code, give the complete index.html and tell the user to
+open https://gifos.app -> "+ Add" -> paste it into the app builder (or drop
+a .zip for multi-file apps). GifOS packs the GIF there.
+
+## The app rules
+
+1. The entry point is index.html. Multi-file apps are fully supported:
+   app.js, style.css, assets/... referenced normally all travel inside the
+   GIF (include them in the files you pack). Everything is inlined into ONE
+   sandboxed document at mount, so nothing external loads — no CDNs,
+   frameworks, remote images, or web fonts. Inline SVG + emoji are fine.
+   (An app CAN reach declared third-party hosts through gifos.fetch — see
+   "Network" — but its own <script src>/<link>/<img> must all be files you
+   packed. Only the paste-HTML fallback, Path B, is limited to one file.)
+2. Persistence: localStorage/cookies/indexedDB are DISABLED in the sandbox.
+   Use gifos.db (see the API reference). Everything in gifos.db() persists
+   inside the app's icon on the user's Home Screen. Render from
+   db.subscribe() and declare collection visibility = multiplayer for free.
+3. Identity: const me = await gifos.me(); -> { id, name } (name may be "").
+   me.id is YOUR app's own id for this person (each app gets a different one).
+   The name comes only once the person lets your app see it (an OS sheet asks
+   on the first call outside a meeting); inside a meeting it is the name the
+   room shows. Always handle name "" (show "You" / "Player").
+   Attribute records to me.id/me.name so every player sees who did what.
+   GAMES AND ANYTHING WITH SEATS OR TURNS: declare "room" in the manifest and
+   use gifos.room (see "Multiplayer"). GifOS decides who plays, who watches,
+   whose turn it is and who gets a seat back. Never write presence or
+   heartbeat rows, never keep your own seat list, never ask for typed names.
+4. If window.gifos is undefined (opened outside GifOS), degrade gracefully.
+5. BACK BUTTON: the GifOS shell traps the phone's Back button, so a reflex
+   press never closes your app — by default it is simply swallowed. Register
+   gifos.onBack(() => { ... }) to make Back meaningful: close the topmost
+   modal, back out one screen/level. Apps with internal navigation SHOULD.
+6. Dark theme by default (#0a0a0f), mobile-friendly. Test at phone width.
+7. HELP: pack a `help.md` at the GIF root. GifOS shows a Help button next
+   to Invite and Save that pops this markdown up. Games: objective, controls,
+   rules, solo vs a live friend. Tools: what it is for, the common jobs, the
+   commands. Succinct and complete. Do not add a second How-to-play screen
+   inside the app — the OS button is the one Help. If you omit help.md, Help
+   still appears. Do not document Invite/Save/Steal/Abilities or the remix
+   loop in help.md: the OS appends those to every Help screen.
+8. LIVE MEDIA IS OFF-LIMITS to apps, by design: the sandbox never hands an
+   app a live camera/mic stream, screen capture, or WebRTC — so a video-chat
+   or live-streaming app cannot work as a GifOS app; don't attempt one.
+   (CLIPS are different: brokered capture — gifos.takePhoto / recordAudio /
+   recordVideo / camera — hands the app finished bytes after GifOS records
+   behind its own visible indicator. See the API reference.) If the user
+   wants video chat, point them at the built-in Meeting on their Home Screen
+   (P2P, permanent room links, moderation, room passwords) — and note that
+   ANY app can be RUN INSIDE a Meeting, so all participants share it live
+   with audio/video around it without the app touching the camera.
+   The Broadcast app (https://gifos.app/cast, the broadcast page: the same meeting core) starts
+   a Broadcast (one host on the stage, everyone else watches and chats).
+   Meeting captions can be turned on, and a transcript
+   is kept on the device by default or shared with the room. None of this changes
+   what an app can do.
+9. Every gifos.* call can REJECT — the user can turn any declared capability
+   off per-app (the Abilities chip on the app's tab), a key may not be set
+   up yet, a guest's write may be refused. Catch rejections and show the
+   message; the runtime's error strings are written for end users.
+10. Icon: the user's OWN GIF, used unchanged, is always the preferred
+   animation — ask for one before drawing anything. Otherwise: include
+   <link rel="icon" href="data:image/svg+xml,..."> in the HTML (used when
+   the user pastes HTML), or use pixel-art frames as the host animation
+   (the finished-GIF path). Animated icons are the GifOS signature.
+
+## The manifest (manifest.json), complete
+
+Every field the platform reads. Only appId + name are practically
+mandatory; everything else defaults sensibly.
+
+   {
+     "gifos": "1.0",              // format tag
+     "appId": "my-app",           // stable id (also names snapshot files)
+     "name": "My App",            // shown under the icon and in the tab title
+     "shortName": "myapp",        // optional; labels the invite-link room
+     "version": "1.0.0",          // yours; shown via gifos.info()
+     "entry": "index.html",       // default index.html
+     "accent": [123, 92, 255],    // optional RGB; tints a procedural icon
+     "help": "help.md",           // optional; path of the Help markdown
+     "minBuild": 947,             // store-listed apps only; see "App Store"
+     "requires": ["ai"],          // optional; block launch until set up (see below)
+     "capabilities": { ... },     // see the table
+     "pay": { "to": "0x…",        // USDC payout address, and the PRICE of
+              "prices": { "pro": "4990000" } },  // every sku (see "PAYMENTS")
+     "data": { ... },             // per-collection visibility (see "Multiplayer")
+     "lead": [ ... ],             // optional leader/communal toggle (see "Multiplayer")
+     "room": { ... },             // a multiplayer session GifOS runs (see "Multiplayer: gifos.room")
+     "launch": { ... },           // optional link arguments (see "Sharing")
+     "handoff": { ... },          // app->app documents (see gifos.handoff)
+     "provides": { "ai": [...] }, // Provider apps only (see "Provider apps"); data roles: { "data": [...] }
+     "widgets": [ ... ],          // small views for the Home Screen (see "Widgets")
+     "assets": [ ... ]            // big hash-pinned downloads (see "Big files")
+   }
+
+capabilities — everything an app may ask for. Each is shown to the user,
+and each can be vetoed per-app; undeclared = unavailable, and the error
+names the missing declaration. "db" and "multiplayer" are the exceptions
+below: db is descriptive, and multiplayer defaults on.
+
+   "db": true           descriptive: the app saves data. Persistence always
+                        works; declare it so the user is told.
+   "multiplayer": true  default. Set false to opt out. When the user runs
+                        the app themselves, Invite hides and the app will
+                        not start a share. In a meeting someone can still
+                        open it, but app state does not sync: no owner-signed
+                        Stage DATA lane and no client act lane. Others watch
+                        the host's screen. Omit the field, or set true, and
+                        today's invite link and mesh sync stay.
+   "network": ["api.example.com"]   gifos.fetch allowlist — see "Network"
+   "pool": ["tiles.example.com"]    room-shared GET cache — see "Network"
+   "api": ["deepgram"]              keyed third-party APIs — gifos.api
+   "ai": ["smartest","tts"]         AI roles used — gifos.ai (array, not
+                                    bare true, so the user knows which
+                                    models to set up; roles: smartest,
+                                    cheapest, tts, stt, image,
+                                    image_to_video, video)
+   "microphone": true               brokered audio clips (recordAudio)
+   "camera": true                   brokered photo/video/studio capture
+   "motion": true                   device orientation/acceleration events
+   "wasm": true                     run a compiled WebAssembly engine
+   "gpu": true                      WebGPU (navigator.gpu) in the sandbox
+   "pointer": true                  pointer lock (FPS-style mouse aim)
+   "fullscreen": true               requestFullscreen + orientation lock
+   "links": true                    open a tapped link in a new browser tab
+   "agent": true                    inject the GifOS assistant bar
+   "pay": ["x402"]                  take payments — gifos.charge. Third-party
+                                    app payments are USDC on Base only, so
+                                    list "x402" (see "PAYMENTS"). The app
+                                    must be SIGNED.
+
+What the sandbox capabilities actually unlock (and nothing else):
+   - wasm: the CSP gains 'wasm-unsafe-eval', worker-src blob: (run the
+     engine on a Web Worker), and connect-src blob: data: (emscripten-style
+     loaders fetch() the wasm the app minted from its OWN bytes as a
+     blob:/data: URL). The NETWORK stays unreachable — blob:/data: fetches
+     touch no wire. Ship the .wasm bytes INSIDE the GIF (base64 in a
+     bundled .js) or via the asset pin tier, and instantiate from bytes.
+     Two sandbox findings that bite ports: Chromium refuses {type:'module'}
+     blob workers in opaque origins (rewrite to classic workers), and
+     emscripten loaders need that connect-src blob: hatch.
+   - gpu: delegates the WebGPU permission to the app frame. No CSP change,
+     no network path. ALWAYS feature-detect (navigator.gpu && await
+     navigator.gpu.requestAdapter()) and fall back to CPU/WASM.
+   - pointer: adds the allow-pointer-lock sandbox token. Without it,
+     requestPointerLock throws a SecurityError INSIDE your app where nobody
+     sees it — the game mounts, renders, and silently cannot aim. Lock on
+     click (never on load), listen for pointerlockchange, pause and show a
+     "click to resume" overlay when the lock is lost. Useless on phones —
+     ship touch controls alongside.
+   - fullscreen: one declaration opens two hatches — the fullscreen
+     permissions-policy delegation AND the allow-orientation-lock sandbox
+     flag, so element.requestFullscreen() and
+     screen.orientation.lock('landscape') both work. Without it both reject
+     inside your app (TypeError / SecurityError). Orientation lock only
+     holds while fullscreen; desktops reject .lock() with NotSupportedError
+     — normal, not a failure. Listen for fullscreenchange and pause on exit.
+   - links: two sandbox flags, allow-popups AND
+     allow-popups-to-escape-sandbox. A tap on <a target="_blank"
+     rel="noopener"> then opens a normal browser tab. Without the
+     declaration the tap is swallowed; with only allow-popups the new
+     window inherits the sandbox and a real page still cannot run. The
+     app still cannot fetch (connect-src 'none') and cannot navigate
+     THIS window (no allow-top-navigation). Use it for a map pin or a
+     citation — not as a way onto the network.
+   - agent: no code needed — declaring it injects a GifOS assistant bar
+     that reads and clicks/types on YOUR app's screen by natural language,
+     driven by the user's Smartest model (brokered; the key never enters
+     the sandbox; it can only touch this one app). Great for form-heavy
+     apps. Give controls clear labels / aria-labels so it can find them.
+   - There is NO screen-capture capability, deliberately (the sandbox's
+     opaque origin makes it impossible to grant safely).
+
+requires — capabilities are OPTIONAL by default: the app launches even
+before the user has set up a key, so they can explore it. If the app is
+useless without one, list its name in "requires" (a capability key like
+"ai", or a third-party API name like "deepgram") and GifOS blocks launch
+until the user sets it up. Prefer optional; only require what's truly
+load-bearing. Device permissions (mic/camera/motion) are granted at use
+and never block launch.
+
+## The window.gifos API, complete
+
+Injected into every app before its code runs. Everything is async
+(postMessage RPC to the trusted runtime) — await everything. Shapes below
+are exact.
+
+DATA — gifos.db(collection)
+   const db = gifos.db('items');
+   await db.put(rec)        -> the stored record. If rec.id is missing an
+                               id like "items_1" is assigned (collection-
+                               scoped counter; concurrent-tab safe).
+                               put is insert-or-update by id.
+   await db.get(id)         -> record or null
+   await db.getAll()        -> array of records
+   await db.delete(id)      -> true
+   db.subscribe(cb)         -> calls cb(allRecords) NOW and again on every
+                               change (local, other tabs, other players).
+                               Render from this.
+   await db.setVisibility(id, 'private'|'read-only'|'read-write')
+                            -> owner-only per-record override (guests are
+                               refused); see "Multiplayer".
+   Records are plain JSON objects; Uint8Array values survive (binary-safe),
+   but keep hot collections lean: subscribers re-download a WHOLE collection
+   on every change, so put big blobs (over ~100 KB) in their OWN collection
+   fetched with db.get(), never in a collection that changes often.
+   Reserved field: _vis (a record's current visibility override).
+
+NETWORK — gifos.fetch(url, opts)  [needs capabilities.network — see below]
+   const r = await gifos.fetch('https://api.example.com/x', {
+     method: 'GET', headers: {}, body: null,   // body: string or ArrayBuffer
+     proxy: false });                          // true = via the GifOS CORS proxy
+   r -> { status, ok, headers /* lower-cased names */,
+          json(), text(), arrayBuffer(), blob() }   // pick one, all async
+   Pair blob() with URL.createObjectURL — the app CSP allows blob: for
+   img/media. Responses are capped at 8 MB.
+
+FILES & STATE
+   await gifos.save()       -> downloads a snapshot GIF: the app + all its
+                               current data baked in. Anyone who opens that
+                               file resumes exactly there.
+   await gifos.file.save(name, mime, data[, { share: true }])
+                            -> hands the person a file (an export, a
+                               picture). data: ArrayBuffer, typed array,
+                               Blob or text. The OS saves it the platform's
+                               way: a download on the web, the system save
+                               or share sheet in the GifOS Meet app. Needs a
+                               tap or click first. Resolves { state, name }.
+                               A plain a[download] click on a blob:/data:
+                               link takes the same road.
+   await gifos.assets(path) -> ArrayBuffer of a manifest-pinned asset (see
+                               "Big files"). A miss names the fix.
+                               Optional pins (`optional: true`) download
+                               when you ask, not at install; the store
+                               listing says so, and Abilities can block
+                               new optional downloads.
+   await gifos.storage()    -> { usage, quota } in bytes — origin-wide (all
+                               apps share one IndexedDB), so an app can warn
+                               before filling the computer up.
+
+WHO/WHAT AM I
+   await gifos.info()       -> { appId, name, version, owner }  (owner=true
+                               when running on the owner's computer — host
+                               or solo; false on a guest)
+   await gifos.me()         -> { id, name, avatar }  id: this app's own id for
+                               the person (stable; another app gets another
+                               id). name/avatar: ""/null until the person lets
+                               this app see them (the first call outside a
+                               meeting shows an OS sheet; the answer is kept
+                               and can be taken back in Abilities). In a
+                               meeting: the name the room shows.
+   await gifos.people()     -> [{ id, name, me, host, here }] — the people in
+                               this room (a meeting or an app room), read-only,
+                               from the room's own roster; just you when alone.
+                               here: 'here' | 'away' (reconnecting).
+   gifos.room.*             -> the session GifOS runs for you; see
+                               "Multiplayer: gifos.room" (needs "room" in the
+                               manifest and minBuild 5861)
+   await gifos.setName(n)   -> { id, name }   (ASKS the person, on an OS sheet,
+                                to take that name; resolves with the identity
+                                as it is afterwards — unchanged if they declined)
+   await gifos.launch()     -> { <declared keys> } or null — what the link
+                               that opened the app asked for (see
+                               "Sharing"). Resolves LATE (after the person
+                               consents); call at boot, treat null as "open
+                               normally", never block first paint on it.
+
+LANGUAGE AND REGION — gifos.locale / gifos.i18n  [no capability needed; optional]
+   GifOS has one locale for the whole computer: the browser's language by
+   default, or what the person chose in Settings → Language and region.
+   Using it is optional — an app that ignores it is unaffected.
+   gifos.locale()           -> SYNCHRONOUS (no await). { tag, baseName,
+                               language, script, region, ui, dir, hourCycle,
+                               hour12, timeZone, calendar, numberingSystem,
+                               source: 'browser'|'settings' }.
+                               tag is BCP 47 and carries the chosen clock
+                               (e.g. "de-DE-u-hc-h12"): pass it to Intl.
+                               new Intl.DateTimeFormat(gifos.locale().tag, …)
+   gifos.onLocaleChange(cb) -> cb(locale) after a change (no reload);
+                               returns an unsubscribe function. The window
+                               also gets a 'gifos:localechange' event
+                               (event.detail = the locale).
+   gifos.i18n.fmt           -> formatters in that locale (synchronous):
+     .date(d, opts) .time(d, opts) .dateTime(d, opts)   Intl options, or none
+     .number(n, opts)  .fileSize(bytes)  .size(value, 'MB', digits)
+     .duration(ms) -> "3m 20s"   .clock(seconds) -> "4:07"
+     .relative(ts) -> "5m ago"   .list([...])   .plural(n) -> 'one'|'other'…
+   YOUR OWN WORDS — ship catalogs inside the GIF, one per locale:
+     i18n/en.json  { "greeting": "Hello {name}",
+                     "files": "{n, plural, one {# file} other {# files}}" }
+     i18n/es.json  { "greeting": "Hola {name}", … }
+   await gifos.i18n.load()  -> loads the best catalogs for the locale
+                               (es-MX reads es-MX, then es, then en).
+   gifos.i18n.t(key, params) -> the message, ICU MessageFormat: {arg},
+                               {n, number}, {n, plural, =0 {…} one {# …}
+                               other {# …}}, {n, selectordinal, …},
+                               {x, select, a {…} other {…}}. A key missing
+                               in the locale falls back to en, then to the
+                               key itself. Call load() again after a
+                               locale change (or just re-render: the
+                               runtime reloads catalogs before cb fires
+                               once you have loaded them).
+   gifos.i18n.format(msg, params) -> format a message string directly.
+
+PHONE COMPACT MODE — data-compact / --gifos-*  [no capability needed; optional]
+   On a phone-sized touch screen (a phone upright or on its side, in a
+   meeting or on its own) GifOS asks apps for a compact layout: smaller
+   words and tighter spacing, so more fits without scrolling. Desktops,
+   tablets and any screen with a mouse or trackpad never get it, so a
+   desktop zoomed to phone width keeps its size. An app that ignores it
+   is unchanged. Before your code runs, GifOS sets on your <html>:
+     data-compact               present only in compact mode
+     --gifos-scale              text scale: 1, or 0.875 in compact mode.
+                                A person's much larger text setting
+                                (browser font size, iOS Dynamic Type,
+                                GifOS Settings → Text size) is already
+                                in it, so it can be above 1.
+     --gifos-space              spacing scale: 1, or 0.75 in compact mode
+     --gifos-tap                44px: the smallest tap target. Never
+                                shrink a button below it.
+     --gifos-text-min           the readable minimum: 13px, raised by
+                                a much larger text setting. No words below
+                                it: wrap compact sizes in max(...) as
+                                below.
+     --gifos-input-text         16px: text in fields. Smaller field text
+                                makes iOS zoom the page on every tap.
+   CSS, written next to your normal sizes (always give a fallback):
+     html[data-compact] body { font-size:
+       max(var(--gifos-text-min, 13px), calc(17px * var(--gifos-scale, 1))); }
+     html[data-compact] main { padding: calc(16px * var(--gifos-space, 1)); }
+     html[data-compact] button { min-height: var(--gifos-tap, 44px); }
+     html[data-compact] input, html[data-compact] textarea {
+       font-size: var(--gifos-input-text, 16px); }
+   Script (synchronous, like gifos.locale):
+   gifos.display()          -> { compact, scale, space, tap, textMin,
+                               inputText } (tap/textMin/inputText in px)
+   gifos.onDisplayChange(cb) -> cb(display) when it changes (a phone turned,
+                               a text size changed); returns an unsubscribe
+                               function. The window also gets a
+                               'gifos:displaychange' event.
+   Shrink words and gaps, never tap targets, and never hide what the
+   person needs. Survey, Take Turns, Stopwatch and Whiteboard follow
+   it; read their CSS.
+
+BROKERED CAPTURE  [capabilities.microphone / camera]
+   The app never touches the live device: GifOS records behind a visible
+   indicator it owns, then hands back finished bytes.
+   await gifos.recordAudio({ maxSeconds })            -> { bytes, mime, durationMs }
+   await gifos.recordVideo({ maxSeconds, facing, audio }) -> { bytes, mime, durationMs }
+   await gifos.takePhoto({ facing })                  -> { bytes, mime, width, height }
+   (maxSeconds 1..120, default 15; facing 'user'|'environment'; audio:false
+    records silent video; video sound also needs capabilities.microphone.
+    bytes is an ArrayBuffer. Rejects "Capture cancelled." on cancel.)
+   await gifos.camera(opts, onShot) — the full-screen CAMERA STUDIO for
+     many-capture sessions: opts { mode, facing, filter, timer, aspect,
+     grid, audio, maxSeconds }; each capture is delivered to onShot(shot)
+     the moment it is taken; the promise resolves once with the LAST
+     capture (or rejects "Capture cancelled." if there were none).
+   await gifos.cameraInfo() -> device probe without capturing:
+     { ok, reason, cameras, count, facingModes, torch, zoom, focus,
+       exposure, maxWidth, maxHeight, maxFrameRate, video, mimeVideo,
+       mimeAudio, highFps }
+   await gifos.library.put({ bytes, mime, name, type, category, thumb })
+     -> { id, myMedia, missing, thumb } — deposit a finished image/audio/
+     video (max 25 MB) into the user's My Media library, plus this app's
+     own 'roll' collection if the manifest declares data.roll. The app
+     cannot name another app's storage.
+   await gifos.library.open() — switch this tab to My Media (solo mounts
+     only; inside a shared room it refuses rather than navigate away).
+
+MOTION  [capabilities.motion]
+   const stop = gifos.motion(cb)           // deviceorientation events
+   const stop = gifos.motion(cb, 'accel')  // devicemotion events
+   Handles the iOS permission dance; returns an unsubscribe function.
+
+AI — gifos.ai  [capabilities.ai — declare the ROLES you use as an array]
+   The user wires each role in Settings -> AI: any OpenAI-compatible
+   endpoint + key, OR an installed Provider app that answers on-device. The
+   app never sees a key and cannot tell the two apart.
+   await gifos.ai.models() -> { available: ['cheapest','tts',...] }
+   await gifos.ai.chat({
+     model: 'smartest'|'cheapest',       // a ROLE, never a model name
+     prompt: 'hi'  /* or messages: [{role,content},...] */,
+     temperature, maxTokens,             // optional
+     onDelta: (piece) => {...}           // optional: stream tokens as they
+   })                                    //   arrive; promise still resolves
+     -> { text, streamed, raw? }         //   once with the whole answer.
+     An endpoint/provider that can't stream just never calls onDelta —
+     render deltas AND paint r.text at the end and you're correct either way.
+   await gifos.ai.tts({ text, voice, format })      -> { bytes, mime }
+   await gifos.ai.stt({ bytes, mime, language })    -> { text, raw }
+   await gifos.ai.image({ prompt, size })           -> { bytes, mime } or { url }
+   await gifos.ai.video({ prompt, size, seconds })         -> { raw } or { bytes, mime }
+   await gifos.ai.imageToVideo({ prompt, image, size, seconds }) -> same
+   (video shapes are provider-specific — no settled standard; poll/render
+    whatever comes back.)
+
+PAYMENTS — gifos.charge / entitled / license / purchases  [capabilities.pay]
+   The app asks; GifOS shows ITS OWN payment sheet (verified author,
+   amount, reason — the app cannot draw or see it); the person picks a
+   method and approves; the money goes straight to the app's AUTHOR. The
+   app never sees the BUYER's card, wallet, address or balance.
+   await gifos.charge({ amount, reason, sku, editable })
+       amount   decimal integer STRING of USDC base units, never a float:
+                $1 = "1000000", $4.99 = "4990000".
+       reason   what it is for, shown to the person (required, <= 140).
+       sku      optional id for what it unlocks ([A-Za-z0-9_.:-], <= 64).
+                EVERY sku must be priced in the signed manifest —
+                "pay": { "prices": { "<sku>": "<base units>" } } — and
+                amount must equal that price exactly, or the charge is
+                refused. Prices are fixed when the app is signed.
+       editable true for a TIP: the person may change the amount; a tip
+                has no sku (it unlocks nothing).
+     -> { ok, rail, amount, chain, payee, payeeId, sku, reason, tx, at }
+        rail: the method the person chose; payeeId: the verified author;
+        chain/payee: the network (Base) and the AUTHOR's payout address
+        for USDC.
+     REJECTS "DECLINED_BY_USER" when they say no — a normal outcome to
+     handle quietly, not an error to show. Also rejects: unsigned or
+     tampered app, sku not priced in the manifest or amount not its
+     price, sku already bought, amount over the person's per-app ceiling
+     (default $25), no method available right now.
+   appId must be plain ([A-Za-z0-9_.-], <= 64) — a paying app needs one.
+   A purchase belongs to (the SIGNER that was paid, appId, sku). Re-sign
+   the app under another identity and its earlier purchases do not
+   follow; another author's app that wears your appId cannot read,
+   unlock or block yours.
+   await gifos.entitled(sku) -> true | false   (bought on THIS computer)
+   await gifos.license(sku)  -> the purchase's transaction id, or null.
+       Stable per purchase and the same wherever the receipt is restored —
+       anchor saves / accounts / room identity to it.
+   await gifos.purchases()   -> THIS app's own payments on this computer,
+       oldest first, read from the OS's records (no server call): every
+       charge (tips with no sku too) and purchases restored from receipt
+       files. Never another app's or another signer's. Each entry:
+       { at, amount, currency, rail, sku, txs: [{ rail, id, role, verifyUrl }] }
+         at        ms since 1970, or null for an old record with no date
+         amount    base units string ($1 = "1000000"); currency "USDC"
+         sku       the sku bought, or null for a tip
+         txs       one per transaction (a USDC payment is two legs:
+                   role "creator" and "fee"); verifyUrl is where anyone
+                   can check it (basescan), or null.
+   NEVER store "bought" in gifos.db: app state travels inside the shared
+   GIF, and a purchase must not travel with it. Ask entitled() instead.
+   Purchases become receipt FILES in a Purchases folder; opening one on
+   another computer re-grants it. No accounts anywhere.
+   Method: USDC on Base from a connected wallet ("x402"). The author lists
+   "pay": ["x402"] and sets "pay": {"to": "0x…"}, the payout address. There
+   is no PayPal, card or bank rail for third-party apps.
+   The payout comes from the SIGNED manifest, verified against the
+   author's published key on every payment — never from the store, never
+   from the buyer. Editing "pay" or the method list breaks the signature,
+   so sign the app (see "Signing") after it is final. Any signed app can
+   be paid, listed in the store or not. GifOS keeps 3% of every payment
+   (the author gets 97%).
+   Payments are real money: USDC on Base mainnet.
+
+THIRD-PARTY APIs — gifos.api  [capabilities.api: ["<name>", ...]]
+   For ANY keyed API that isn't OpenAI-shaped (Deepgram, MapTiler, a
+   trading API...). The user configures each name in Settings ->
+   Connected accounts (base URL + auth scheme + key); the runtime attaches
+   the credential, PINS the request to that API's own host (an off-host
+   path is refused), and the app never sees the key.
+   await gifos.api('deepgram', {
+     path: '/v1/listen',        // RELATIVE to the configured base URL
+     method: 'POST', query: {}, headers: {},
+     body,                      // object -> JSON; ArrayBuffer -> binary;
+                                // { b64: '...' } -> decoded binary
+     as: 'json'|'text'|'bytes'  // default: json if the response says so
+   }) -> { status, ok, contentType, json | text | bytes+mime }
+   CORS: this is a browser fetch, so the endpoint must send CORS headers.
+   For a server-only API, Settings' Test & save auto-detects the block and
+   routes that API through a stateless CORS proxy — you write nothing for
+   that. Deepgram is NATIVE: a POST to /v1/listen on an entry named
+   'deepgram' is translated to Deepgram's WebSocket protocol on the fly (no
+   proxy, key straight to the API host) and comes back REST-shaped — write
+   the ordinary REST call above and nothing else.
+   await gifos.apiReady(name) -> boolean (configured or not — the key is
+     never revealed). Check before doing wasted work.
+   Machine-readable error prefixes (test with String.startsWith):
+     'NOT_CONFIGURED:<name>'     the user hasn't set it up (GifOS already
+                                 showed them its own setup prompt)
+     'NOT_CONFIGURED:ai:<role>'  same, for an AI role
+     'OFFLINE:'                  no connection — key is fine
+     'UNREACHABLE:'              host unreachable — key is fine
+   To prompt BEFORE a call, gifos.apiSetup(name, hint) /
+   gifos.aiSetup(role, hint) pop the same system prompt; the optional hint
+   ("new accounts include free credit") appends below GifOS's own text.
+   Never write your own "go to Settings and type this URL" copy — GifOS
+   knows the provider and the screen, and says it consistently.
+
+APP -> APP HANDOFF — gifos.handoff  [manifest "handoff", not "capabilities"]
+   One structured document, produced by one app, picked up by another on the
+   same computer. Neither app can read the other's gifos.db — that has never
+   been possible and this does not change it; the document sits on a shelf the
+   OS owns. Declare the kinds you use:
+     "handoff": { "offers": ["finance.plan"], "takes": ["finance.plan"] }
+   await gifos.handoff.offer(kind, doc)
+     -> { ok:true } | { ok:false, reason:'declined' }
+     Raises a GifOS sheet SHOWING THE DOCUMENT, every time — there is no
+     remembered consent, because the numbers differ every time. Refused on a
+     guest mount (only the computer the app belongs to may hand anything over).
+   await gifos.handoff.take(kind)
+     -> { kind, doc, from:{appId,name}, at } | null   (null on a guest mount)
+   THE KINDS AND THEIR FIELDS ARE THE OS's. GifOS rebuilds the document from
+   its own field list before showing or storing it, so a key it did not ask
+   for is dropped rather than carried — do not try to smuggle extras. One
+   document per kind (a second offer replaces the first), no history, no
+   notification, and no way to answer. Kinds that exist today:
+     finance.plan — currentAge, netWorth, portfolio, illiquid, debts,
+                    annualSavings, annualSpend, asOf
+   Adding a kind is an edit to GifOS itself.
+
+YOUR PERSON'S DATA — contacts and calendar  [capabilities "contacts", "calendar"]
+   Apps never read each other's data. Ask GifOS; it asks the app that keeps
+   the data (a "data provider") and checks that provider's permission list
+   first. The person is asked when the list has no answer for your app.
+   Declare what you use:  "capabilities": { "contacts": ["pick","send"],
+                                            "calendar": ["freebusy","events","add"] }
+   (true = every kind). Every refusal rejects with "NOT_ALLOWED:<why>: ..."
+   (why: undeclared, off, denied, dismissed, no-provider, not-recognised,
+   networky) — handle it calmly: the person said no, or nothing serves it.
+   await gifos.contacts.pick({ multiple })  -> [{ id, name, avatar }]
+        an OS picker the PERSON drives; you get only who they picked, never
+        a list. id is a handle for that contact that only your app can use
+        (another app gets another id; it is not a link or a key). [] = cancel.
+   await gifos.contacts.send(id, msg)        -> { state: 'sent'|'queued' }
+        a small JSON message (16 KB) to a picked contact, delivered to YOUR
+        app on their device, end-to-end encrypted.
+   gifos.contacts.onMessage(cb)              cb({ id, from: { id, name }, msg })
+        for each message to your app (unacknowledged ones replay); returns an
+        unsubscribe. await gifos.contacts.ack(id) when you have handled one.
+   await gifos.calendar.freeBusy({ from, to }) -> [{ start, end, allDay }]  (ms)
+   await gifos.calendar.events({ from, to })   -> [{ uid, title, start, end,
+        allDay, location, notes, link, recurring }]  (ranges up to ~400 days)
+   await gifos.calendar.add({ title, start, end, allDay, location, notes, url })
+        -> { uid }  (all-day: start/end 'YYYY-MM-DD'; else ms). The person
+        sees exactly this event before it is added, unless they said Always.
+   In a widget: gifos.calendar.events / freeBusy (a widget only reads).
+
+PROVIDERS — gifos.provider.serve  [manifest "provides", not "capabilities"]
+   See "Provider apps" below.
+
+UI
+   gifos.onBack(cb)   — see rule 5.
+
+## Network (capabilities.network / pool / the CORS proxy)
+
+Default: an app declares NO hosts and can never touch the network — the
+browser itself refuses every network primitive inside the sandbox
+(connect-src 'none'; WebRTC is removed before app code runs). That
+self-contained default is a feature: say it in your UI ("works offline").
+
+To reach the outside, declare bare hostnames:
+
+   "capabilities": { "network": ["api.open-meteo.com", "overpass-api.de"] }
+
+- A host matches itself and its subdomains. Entries are lower-cased bare
+  hostnames — no ports, paths, or schemes (malformed entries are dropped).
+- "*" is legal and means "anywhere" — the permission sheet shouts about it;
+  use it only for a user-supplied-URL tool, never convenience.
+- The user SEES the list at launch and can veto hosts individually; every
+  gifos.fetch is gated on the live policy.
+- Enforced regardless: https only (http for localhost dev), never
+  gifos.app or the serving origin (an app can't use the OS as a proxy),
+  credentials never attached, redirects re-checked against the allowlist,
+  8 MB response cap.
+- CORS: gifos.fetch is a browser fetch from the OS page, so the target
+  must send CORS headers. For a PUBLIC host that doesn't,
+  gifos.fetch(url, { proxy: true }) routes through the GifOS CORS proxy
+  (cors-proxy.gifos.app) — the app can only ever select the default proxy,
+  and the proxy enforces its own curated host allowlist, so if a host you
+  need is public-data and CORS-stingy, ask for it to be added (an issue on
+  the repo) rather than shipping a broken call.
+
+POOLING — free bandwidth in multiplayer rooms. List a SUBSET of your
+network hosts under "pool" and, when the app is in a room, a GET to one of
+those hosts is answered from the room if anyone already has it, and
+fetched once and shared if nobody does (ten people driving the same map
+street cost the tile server one query instead of ten). Completely
+transparent — your code just calls gifos.fetch. Rules, enforced: pool must
+be a subset of network; GET only; never a keyed (capabilities.api) host;
+never "*". Cached responses live 30 min, up to 3 MB each.
+
+## Big files: the asset pin tier (manifest "assets")
+
+For payloads genuinely too big to ride inside the GIF — model weights in
+the tens of MB to gigabytes on a public CORS-served host (Hugging Face is
+the intended shape):
+
+   "assets": [{ "url": "https://huggingface.co/.../model-q4.gguf",
+                "sha256": "<64-hex of the exact bytes>",
+                "path": "model.gguf", "bytes": 806058240 },
+              { "url": "https://.../voice-extra.onnx", "sha256": "<64-hex>",
+                "path": "voice-extra.onnx", "bytes": 24000000,
+                "optional": true }]
+
+The OS (never the sandbox) downloads each required pin at install/first
+boot, verifies the SHA-256, and caches the bytes on the computer (once per
+computer, not per tab; a byte off and it is refused). The app reads them
+with await gifos.assets('model.gguf') -> ArrayBuffer (gigabyte-friendly:
+crosses as a zero-copy transfer). Pins marked optional are fetched only
+when the app first asks for that path — a model the user never picks never
+crosses the wire. The shared/exported GIF stays slim; a receiving computer
+re-downloads from the same pin. `bytes` is for progress UI only. Anything
+under ~8 MB belongs INSIDE the GIF instead (no second fetch to fail);
+per-asset ceiling 2 GB. Apps with pinned assets should also offer an
+honest degraded mode when the download hasn't completed — the gifos.assets
+rejection message tells the user how to fix it.
+
+## Multiplayer (one invite link; you write almost nothing)
+
+By default the user presses Invite on the app bar; whoever opens the link
+runs the SAME app live against the SAME data. Your entire job is: declare
+visibility per collection, render from db.subscribe(), attribute records
+to gifos.me(). Everything else — transport, verification (every state
+frame is owner-signed), late joins, reconnects — is the OS's.
+
+Opt out with "multiplayer": false under capabilities. Invite is then
+hidden when the user runs the app themselves, and the app does not start
+a share. In a meeting someone can still open that app, but its state
+does not sync: there is no owner-signed Stage DATA lane and no client
+act lane. Other people watch the host's screen. Omit the field, or set
+it true, and nothing about today's behavior changes.
+
+VISIBILITY — privacy-first: an invite shares NOTHING unless you declare
+it, so you MUST list each shared collection in the manifest under "data":
+
+   "data": { "moves":  { "visibility": "read-write" },
+             "prefs":  { "visibility": "private" } }
+
+   - "read-write"  guests see AND edit (what multiplayer needs; an
+                   UNDECLARED collection does NOT sync).
+   - "read-only"   guests see, only the host writes (broadcast state).
+   - "private"     never leaves the owner's tab; each participant keeps
+                   their OWN copy (personal prefs, drafts). The DEFAULT.
+
+Split personal state into private collections and shared state into
+read-write/read-only ones; never mix. The HOST is the authority —
+enforcement is host-side, so a guest is refused, never able to override.
+Flip one record at runtime (owner-only) with db.setVisibility(id, level):
+"make this item visible", or a leader taking a shared cursor read-only.
+
+GUEST SEMANTICS your code should expect:
+   - A guest's write to a shared collection applies optimistically and is
+     PROPOSED to the host; the host's signed state is canonical.
+   - A guest's put/delete REJECTS with a user-readable message when the
+     collection is read-only for guests, when a leader is driving that
+     record, or when the host is away ("the app is paused — its owner is
+     away"). Catch and show it.
+   - Private collections on a guest live in the tab and die with it.
+
+MULTIPLAYER: gifos.room — GifOS runs the session; you draw the game.
+Any app where people take part (games, turns, seats, "N here") declares
+its session and lets GifOS do all of it: who is in the room, who plays and
+who watches, whose turn it is, a seat held while its player reconnects, the
+same seat after a reload or after the owner shares the app again in the same
+meeting, and the next person in line seated when a player leaves. Seats
+belong to the meeting, the game to the app: shared again in another meeting,
+the saved game (your data, the turn, the round) comes along, and a saved seat
+waits only for a player who is in that meeting: every other seat is open for
+the people there at once. People come from the room
+(the meeting or the app room's Invite), never from typed names.
+
+   "minBuild": 5861,
+   "data": { "game": { "visibility": "read-write" } },
+   "room": { "seats": ["Red", "Yellow"],  // seat names in turn order (or a number)
+             "min": 2,                     // players needed to start (default: all)
+             "turns": "order",             // "order": GifOS keeps the turn; "free": any player, any time
+             "watchers": true,             // others watch and wait in line (default true)
+             "joinLate": true,             // a free seat may be taken mid-round (default true)
+             "resume": true,               // seats and turn survive reloads and re-shares in the same meeting (default true)
+             "solo": true,                 // alone, one person may play every open seat
+             "moves": ["game"] }           // collections only players write, through room.move
+
+   gifos.room.subscribe(s => draw(s))  // now and on every change; returns unsubscribe
+   await gifos.room.state()            // the same object, once
+   await gifos.room.join([seat])       // ask to play (a free seat, else the line; in a
+                                       //   private meeting the host is asked)
+   await gifos.room.leave()            // give up my seat: I watch
+   await gifos.room.move(col, record [, { keep: true }])
+                                       // my move: writes record into a moves collection
+                                       //   and hands the turn on (keep: an extra move)
+   await gifos.room.newRound([col, record] [, { first: seat }])
+                                       // next round: reset the board, the turn goes to
+                                       //   the next starter (or `first`)
+   await gifos.room.seat(id, seat|null), gifos.room.deny(id)   // hosts only
+   await gifos.people()                // the room's people, the same list as s.people
+
+   s = { on, kind: 'open'|'admin', host, live,
+         me: { id, name, seat, role: 'player'|'watcher'|'waiting'|'asking' },
+         seats: [{ seat, id, name, here: 'here'|'away'|'open' }],
+         turn, myTurn, round, ready, line: [{id,name}], asks: [{id,name}],
+         people: [{ id, name, me, host, here }] }
+
+Write the game state with gifos.room.move, never with db.put: a plain put
+on a moves collection is refused, so is any write by a watcher or a player
+out of turn. Every call can reject with a sentence to show ("It is not
+your turn."). A move is never lost: one made while the page is still
+catching up (back from the background) is held and sent when it has; a
+move made on the board of an earlier round is refused. Use s.me.id (not gifos.me().id) to name players in your data:
+it is the same person after a reload and in the next room. Render from
+s.seats and s.turn; show a seat whose here is 'away' as reconnecting and
+wait for it; never decide on your own that somebody left.
+
+The meeting type decides, not your app: in a public majority-rules meeting
+or a shared app a join takes a free seat at once and any player starts the next round; in a
+private meeting, or an app shared with a link you own, the host gives the seats (a guest's
+join is an ask the host answers on their own screen), and only the host
+can seat or unseat people.
+
+Older pages: a copy of your app can reach a page from before gifos.room
+(a guest in a meeting). Check `window.gifos && gifos.room` first; without
+it show one line ("This game needs a newer GifOS. Reload the page to
+update.") and draw read-only. Never fall back to your own seats.
+
+What GifOS guarantees, so you never write it: it never compares a time
+another device wrote; a seat is freed exactly when the room lets its
+holder go (a reload or a short drop keeps it); one person holds one seat;
+a seat goes only to a person the room itself hears.
+
+LEAD (optional): declare records the host can "lead" —
+   "lead": [{ "collection": "nav", "id": "cursor" }]
+— and the OS gives the host a communal/leading switch that flips exactly
+those records read-write <-> read-only live (a shared Bible's nav cursor:
+everyone browses together, or only the leader drives).
+
+HONESTY: there is NO cloud and NO automatic cross-device sync. Data lives
+on the user's device, inside the app's GIF in that browser. It reaches
+other devices exactly two ways: live, while people are connected through
+an invite link, or by sharing the GIF file itself (state travels inside
+the file). Never write UI copy claiming the app "syncs across your
+devices" or "backs up to the cloud" — say something true, like "Saved on
+this device inside the app's GIF".
+
+Invite links are capabilities: whoever holds one can join AND mirror the
+app's shared state. The host chooses the link lifetime (dies-on-close /
+1h / 24h / forever) and resilience in the OS chrome — not your code.
+
+## Widgets (a small view of your app on the Home Screen)
+
+STATUS: widgets show on the Home Screen's looks, which are a try-out on the
+test build (edge) for now. The manifest field is safe to ship today: a
+build without widgets ignores it.
+
+An app can offer WIDGETS: small live views a person places on their Home
+Screen. A widget lives INSIDE your GIF, like the rest of the app. The Home
+Screen has several looks; each look has places ("slots") that take certain
+sizes. A slot is not for any purpose: the person can put ANY widget that
+fits in ANY slot, and reorder, resize or remove it (Edit widgets).
+
+Declare them in manifest.json:
+
+   "widgets": [
+     { "id": "today",              // a-z 0-9 -, up to 24; unique in the app
+       "name": "Today",            // shown in the widget list, up to 40
+       "entry": "widget.html",     // a file in the GIF (may be shared by
+                                   //   several widgets: read gifos.widget.id)
+       "sizes": ["small", "medium", "wide"],   // the variants you can draw
+       "bare": false }             // true: no card behind it (you draw on
+   ]                               //   the look's own background)
+
+Up to 8 widgets per app. SIZES (list every one you can draw; more sizes =
+more slots you fit):
+   small    one column, short     (up to about 190 px tall)
+   medium   one column            (up to about 330 px)
+   wide     full width, short     (up to about 210 px)
+   large    full width, tall      (up to about 460 px)
+The width is the slot's (about 280 to 700 px): lay out with CSS that flows,
+never fixed pixels. The frame is as tall as your content, inside the range
+for the size, so just let the body take its natural height.
+
+The entry file is a normal HTML file. <script src>, stylesheets and images
+that name other files in the GIF are inlined, as in the app. It runs in the
+same kind of sandbox as the app, with LESS: no network at all (no
+gifos.fetch), no storage of its own, no camera or microphone, no payments,
+no multiplayer. It cannot write anything.
+
+Before your code runs GifOS sets, on <html>:
+   data-size="small|medium|wide|large"
+   data-look="glass|orbit|pulse|..."   the look it is shown in (new looks
+                                       appear over time: never switch on it
+                                       alone)
+   data-flavor="calm|night|bold"       the look's style family. Style your
+                                       VARIANTS on this: calm = light, airy;
+                                       night = dark, glowing; bold = heavy
+                                       type, strong colour.
+   data-dark                           present when the look is dark
+   --w-ink --w-dim --w-accent --w-accent2 --w-line --w-on
+                                       the look's colours as CSS variables.
+                                       Use them (with fallbacks) and the
+                                       widget belongs in every look. Leave
+                                       the page background transparent.
+
+window.gifos inside a widget (all of it):
+   gifos.widget.id / .size / .look / .flavor / .dark / .colors
+   gifos.widget.onChange(cb)   cb(widget) NOW and when size, look, colours
+                               or the locale change. Draw from here.
+   gifos.widget.onMinute(cb)   cb(nowMs) NOW and at the start of every
+                               minute while the Home Screen is seen. This is
+                               the widget's clock: do NOT run setInterval,
+                               requestAnimationFrame loops or CSS animations
+                               that never end. A widget that only draws when
+                               told costs nothing.
+   gifos.widget.open()         opens your app (only on the person's tap or
+                               click: call it from a click handler).
+   gifos.db(c).get(id) / .getAll() / .subscribe(cb)
+                               your app's OWN saved data, read-only, live:
+                               subscribe fires now and whenever the app (in
+                               any tab) changes that collection. put/delete
+                               reject: changes are made in the app.
+   gifos.info()                -> { appId, name, widget }
+   gifos.locale(), gifos.onLocaleChange(cb), gifos.i18n.t / .format / .fmt
+                               as in the app; your catalogs (i18n/<locale>
+                               .json in the GIF) are already loaded, so
+                               gifos.i18n.t works at once.
+
+A complete widget (the whole file):
+
+   <!doctype html><meta charset="utf-8">
+   <style>
+     body{margin:0;padding:2px;font:15px system-ui;color:var(--w-ink,#222);cursor:pointer}
+     b{font-size:2rem;color:var(--w-accent,#5b5bf0)}
+     [data-size="small"] b{font-size:1.3rem}
+     [data-flavor="bold"] b{font-weight:900}
+   </style>
+   <b id="n"></b> <span id="t"></span>
+   <script>
+     gifos.db('items').subscribe(function (all) {
+       document.getElementById('n').textContent = all.length;
+       document.getElementById('t').textContent = 'things to do';
+     });
+     document.body.onclick = function () { gifos.widget.open(); };
+   </script>
+
+Rules of thumb: show ONE thing well; no scrolling inside a widget; the whole
+widget is one tap target that opens the app; test every size you declare in
+a calm, a night and a bold look. A widget of a locked app is not drawn until
+the person opens the app.
+
+## Provider apps (an app that gives GifOS an ability)
+
+A manifest with "provides" names a PROVIDER: install the GIF, and the
+user's computer gains an AI ability every other app can use — an on-device
+TTS voice, a local LLM. The user assigns it to a role in Settings -> AI;
+every app's gifos.ai.* then gets answers from it, on-device, no
+key, nothing leaving the browser.
+
+   "provides": { "ai": ["tts"] }     // roles: smartest, cheapest, tts,
+                                     // stt, image, image_to_video, video
+
+In the app, register handlers keyed by role (safe to call in a normal
+mount too — requests only arrive when the OS mounts it hidden as a
+service):
+
+   gifos.provider.serve({
+     tts: async (req, ctx) => {
+       // req: { op:'tts', role, text, voice, format, speed, pitch }
+       ctx.progress('Loading voice...', 0.3); // note+frac both optional;
+                                              // re-arms the OS idle clock
+       return { bytes, mime: 'audio/wav' };   // same shape a cloud endpoint
+     },                                       // returns
+     cheapest: async (req, ctx) => {
+       // req: { op:'chat', role, messages, temperature, maxTokens }
+       ctx.delta(fragment);   // stream the answer as it is written — it
+                              // comes out of the asking app's onDelta.
+                              // Stream what you will RETURN (post-cleanup),
+                              // and stream any disclaimer FIRST.
+       return { text };
+     },
+     // stt req: { op:'stt', role, bytes, mime, language } -> { text }
+     // image req: { op:'image', role, prompt, size } -> { bytes, mime }
+   });
+
+HARD RULES, enforced mechanically: a provider may NOT declare
+capabilities.network or capabilities.api (every app's prompts flow into
+it; the no-network sandbox is what makes "nothing leaves this browser"
+true) — and it only serves while its icon sits in the Providers folder on
+the Home Screen (elsewhere it wears a red X and is inert). It gets no db,
+no fetch, no capture in its service mount: a pure request->response
+engine. Big weights ride the asset pin tier; the engine itself rides
+inside the GIF. A provider without progress pings for 3 minutes is
+considered wedged and failed; keep ctx.progress/ctx.delta flowing on long
+generations. The doctrine lives with the GifOS source.
+
+### Data providers: be the person's contacts or calendar app
+
+A data provider keeps the person's records and answers other apps through
+GifOS. Roles: "contacts", "calendar" ("identity" is always GifOS's own
+Me & My Contacts). The person picks yours in Settings -> Your data; it
+serves only from the Providers folder, and the same network rule applies
+to the WHOLE GIF (consumers' questions and the person's records meet in
+it): no capabilities.network, no capabilities.api. Sync with the outside
+by import/export (.ics), never from a provider.
+
+   "provides": { "data": ["calendar"], "entry": "serve/index.html" }
+
+"entry" (optional) is a small page the OS mounts hidden to answer; without
+it index.html is mounted. Its gifos.db() is YOUR app's own db (read and
+write), nothing else. Handlers are keyed by role and get { op, ... }:
+
+   gifos.provider.serve({
+     calendar: async (req) => {
+       if (req.op === 'events') return occurrencesIn(req.from, req.to);
+         // [{ uid, title, start, end, allDay, location, notes, link, recurring }]
+         // GifOS computes free/busy from this itself: never filter for it.
+       if (req.op === 'add') return { uid: await save(req.event) };
+     },
+     contacts: async (req) => {
+       if (req.op === 'list') return [{ id, name, avatar }]; // for the OS picker
+                                                            // only; no app sees it
+       if (req.op === 'send') return { state: 'sent' };      // req: { id, to, msg }
+     }
+   });
+
+GifOS checks the request against YOUR permission list before you see it.
+Show the person their list inside your app:
+   await gifos.provider.grants()  -> [{ consumer, name, kind, level, at }]
+   await gifos.provider.revoke(consumer, kind?)   // kind omitted = all
+(level: always | ask | never). Settings -> Your data shows every list too.
+
+## Their GIF is the app (the preferred move — always offer it)
+
+GifOS can put an app inside ANY existing GIF, unchanged. ALWAYS ask the
+user first whether they have a GIF they'd like to use — their own art, a
+favorite from their camera roll, their group chat, or the wild — and use
+its bytes as the host file in the pack_gifos recipe above (unchanged: do
+not redraw or re-encode). The result looks and animates
+EXACTLY like their original everywhere it's shared — byte-for-byte, never
+redrawn or re-encoded — but dropped on a GifOS Home Screen it runs: a
+dancing-cat GIF that's secretly a birthday card, a meme that's secretly a
+game, a wedding GIF that's secretly the guestbook. Their art and memories
+become living apps. Only draw your own animation when they have no GIF —
+and even then, ask what kind of cute animation they'd like first.
+
+## Modding other people's apps (encouraged — remix culture is the point)
+
+Any GifOS app GIF can be handed to an AI for a REMIX: "make the buttons
+bigger", "add a dark mode", "turn this counter into a tracker". Apps are
+files, files get modded, and GifOS celebrates it — deliver the modified
+.gif back and it drops straight onto their Home Screen.
+
+Cut the old app block out, then pack the modified files back into the
+remaining bytes (the SAME original GIF) with the pack_gifos recipe above.
+The payload swaps in place, the animation survives byte-for-byte, and the
+user's data rides along if you pass the .state/ files through unchanged:
+
+   def unpack_gifos(b):
+       i = b.find(b"\x21\xff\x0bGIFOS1.0GOS")
+       if i < 0: return None, b
+       j = i + 14; payload = b""
+       while b[j]:
+           n = b[j]; payload += b[j+1:j+1+n]; j += 1 + n
+       host = b[:i] + b[j+1:]           # the pure animation, app block removed
+       a = json.loads(zlib.decompress(payload[1:], -15))
+       files = {p: base64.b64decode(v) for p, v in a["files"].items()}
+       return files, host
+
+   files, host = unpack_gifos(open("Their App.gif", "rb").read())
+   files["index.html"] = MODIFIED_HTML.encode()
+   open("Their App (mod).gif", "wb").write(pack_gifos(host, files))
+
+Every app GIF GifOS hands out unpacks with an "llms.txt" already inside —
+this document, packed in when the app was built or downloaded (store apps
+carry it under their signature; an author's own llms.txt wins), which is why a mod needs nothing else
+to work from. Pass it through, and refresh it from
+https://gifos.app/llms.txt if you can reach the network.
+
+Keep ".state/…" entries unchanged so the user's saved data survives the
+mod (drop them only if they ask for a reset). If the original carries a
+signature (a "GIFOSSIG" block — cut it out the same way), the mod ships
+unsigned: a remix is a new work the original author's signature can't
+vouch for, and the modder can re-sign their version.
+
+## Porting web apps: the frame is NOT a page on the web
+
+Everything an app needs is inlined into ONE srcdoc document with an
+opaque origin and no network. Upstream code written for a real page at a
+real address trips on exactly two things:
+
+- The frame's URL is about:srcdoc and is not the app's to navigate. Use
+  location.hash = 'x' to set the fragment; in-page <a href="#..."> links
+  work. Full navigations/relative navigations have nowhere to go.
+- There is no base URL to fetch things off. Relative fetch(), workers
+  minted from relative paths, and new URL(path, document.baseURI) have
+  nothing to resolve against. An engine's .wasm must come from the app's
+  OWN bytes as a blob:/data: URL (capabilities.wasm) or from
+  gifos.assets().
+
+## Sharing the finished app (tell the user this — it is the whole point)
+
+A GifOS app is ONE .gif file, so distributing it needs no store, no
+install, and no permission from anyone. Host the file anywhere that
+serves it with CORS (GitHub Pages/raw, Cloudflare, S3, their own site),
+then the link IS the app:
+
+   https://gifos.app/?run=https://example.com/their-app.gif
+
+Whoever clicks that — phone, borrowed laptop, someone who has never heard
+of GifOS — gets it RUNNING in a sandbox in about a second. GifOS fetches
+the GIF, files it into their "Stolen Apps" folder so they keep it, and
+opens it. Offer this whenever a user asks how to share what you built.
+
+OPTIONAL: let a link open the app ON something. Declare a "launch" block
+in the manifest, and read the values with gifos.launch():
+
+   manifest: "launch": { "note": { "label": "Open a note the link chose",
+                                   "detail": "Just text." } }
+   link:     https://gifos.app/?run=<gif url>&go.note=Buy%20milk
+   app:      gifos.launch().then(function (a) { if (a && a.note) open(a.note); });
+
+Rules to build against, all enforced by the OS: only keys the manifest
+declared ever arrive; nothing arrives until the person reads what the
+link asked (in the manifest's own words) and agrees; a decline resolves
+null. Values are strings capped at 2000 chars — an intention, not a
+payload. It resolves LATE, so call it at boot and treat null as "open
+normally" — never block first paint on it. Only expose things the person
+could do in one tap anyway; nothing that spends money or destroys data.
+
+## Signing (provenance — suggest it when the user will share the app)
+
+Any GifOS app GIF can be SIGNED so recipients see "Signed by <domain>" or
+"Signed by <email>" — and "Tampered" if the bytes were changed after
+signing. The user signs it themselves at https://gifos.app/sign,
+AFTER the GIF is final:
+- domain: an Ed25519 key generated on that page; they publish the public
+  half (one line of base64) in EITHER place, and one is enough:
+    file:   https://<their-domain>/gifos.key, served as plain text with
+            the header Access-Control-Allow-Origin: * and no redirect;
+    or DNS: a TXT record named _gifos.<their-domain> whose value is that
+            same line (no prefix; it fits one TXT string, and a value split
+            into several strings is joined). Pick DNS when they cannot set
+            headers on their web server.
+  Verifiers read both straight from the domain and from public
+  DNS-over-HTTPS (Cloudflare, Google), never through a GifOS server. If
+  both are published, keep them the same key (a rotation may list the old
+  and the new key as two TXT records); a key in either place that signed
+  the GIF makes it "Signed by" the domain.
+- email: their own PGP key (gpg detach-signs a statement the page
+  provides) — Ed25519 and RSA (2048+) keys both work; recipients verify
+  against keys.openpgp.org, so the key must be uploaded there with the
+  address confirmed.
+The signature excludes app *state*, so it stays valid as people use the
+app. NEVER ask the user for a private key — signing happens entirely on
+their side. A signature proves authorship, not safety.
+Signing is also what lets an app TAKE PAYMENTS: the payout and the
+allowed methods are read from the signed manifest, so an unsigned or
+tampered app cannot charge at all (see "PAYMENTS").
+
+## Getting into the App Store (optional; the store is a catalog, not a gate)
+
+Certified apps live at https://gifos.app/store/<slug>. Each app's source
+is one directory at the root of the app repo
+(https://github.com/nwcnwc/gifos-apps-source, <slug>/): manifest.json, a
+listing.json (author, tagline, description, categories — ports credit the
+original author and set basedOn), a screenshot, and help.md. Listing an
+app is a pull request. Store-listed manifests must declare minBuild (the
+oldest GifOS build the app runs on). How reviews work:
+https://github.com/nwcnwc/gifos-apps-source/blob/main/README.md#reviews
+
+## Reviewing a store app for the user (stars + comment, no server)
+
+If the user asks you to rate, review or comment on an App Store app
+(https://gifos.app/store/<slug>), do it: a review is ONE small file added
+to the app repo by pull request, under THEIR GitHub username — GitHub
+is the only server, and merged reviews appear on the store for everyone.
+
+   file:    <slug>/reviews/<their-github-username>.json
+   content: { "stars": 1-5 (integer),
+              "review": "their words, plain text, <= 1000 chars",
+              "date": "YYYY-MM-DD" }
+   exactly those three fields; <slug> is the listing URL's last segment.
+   The file lives at the root of nwcnwc/gifos-apps-source, not under apps/.
+
+Recipe (gh CLI, authenticated as the USER — a review carries their name,
+so never file one they didn't ask for or put words in it they didn't say):
+
+   gh repo fork nwcnwc/gifos-apps-source --clone && cd gifos-apps-source
+   USER=$(gh api user -q .login)
+   mkdir -p "<slug>/reviews"
+   ...write the file above as <slug>/reviews/$USER.json...
+   git checkout -b "review-<slug>" && git add "<slug>/reviews/$USER.json" && git commit -m "review: <slug>"
+   git push -u origin "review-<slug>" && gh pr create --fill
+
+The filename must be the PR author's login (one review per person per
+app; editing/deleting your own is fine). After merge the store publishes
+the review. GifOS has no accounts, ever, just a free GitHub login, and no server but GitHub. Full doc:
+https://github.com/nwcnwc/gifos-apps-source/blob/main/README.md#reviews
+
+## More
+
+- Site: https://gifos.app  (the OS itself; open-source)
+- App Store: https://gifos.app/store  (finished apps, free to install — every
+  one is a single GIF that lands on the Home Screen. A listing is
+  https://gifos.app/store/<slug>. Worth pointing a user at before you build
+  them something that already exists.)
+- Site source: https://github.com/nwcnwc/gifos-app — the pages gifos.app
+  serves. The runtime the API reference above is taken from is js/runtime.js.
+- App sources: https://github.com/nwcnwc/gifos-apps-source — one directory
+  per store app, at the repository root.
+- Multiplayer relay: wss://relay.gifos.app (control traffic only; media is
+  peer-to-peer and end-to-end encrypted, and only when a firewall blocks a
+  direct connection does a separate fallback relay pass it, still encrypted)
